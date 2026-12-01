@@ -93,6 +93,18 @@ def _what_changed(here: str):
     return int(d.get("ahead_by") or 0), notes[:20]
 
 
+def _running_contains(commit: str) -> bool:
+    """An unpublished local build may already include GitHub's latest commit."""
+    if not re.fullmatch(r"[0-9a-f]{40}", commit) or not shutil.which("git"):
+        return False
+    try:
+        result = subprocess.run(["git", "merge-base", "--is-ancestor", commit, RUNNING], cwd=config.ROOT,
+                                capture_output=True, timeout=5, env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
+        return result.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
 def check(force: bool = False):
     """Look once. Returns what the dashboard should say, or None when this copy is up to date (or it cannot be told)."""
     if not ON:
@@ -107,7 +119,7 @@ def check(force: bool = False):
             top = newest() if here else ""
         except Exception:  # noqa: BLE001 - offline: what was known stays, and it is asked again in a minute
             return _state["result"]
-        if not top or top == here:
+        if not top or top == here or _running_contains(top):
             _state.update(result=None, seen=top)
             return None
         if top != _state["seen"] or _state["notes"] is None:      # a commit not seen before: ask what it brought, once

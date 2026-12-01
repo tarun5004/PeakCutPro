@@ -93,6 +93,31 @@ def boom(*a, **k):
 updates.httpx.get = boom
 check("offline for a moment: the notice stays, no error", updates.check(force=True), shown)
 
+# ---- unpublished local commits must not look older than the remote
+import subprocess
+with tempfile.TemporaryDirectory(prefix="pc-local-version-") as folder:
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=folder, text=True, stderr=subprocess.DEVNULL).strip()
+    git("init", "-q")
+    for message in ("published base", "local Studio work"):
+        git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",
+            "commit", "--allow-empty", "-q", "-m", message)
+    local = git("rev-parse", "HEAD")
+    published = git("rev-parse", "HEAD^")
+    saved_running, saved_state, saved_gh = updates.RUNNING, dict(updates._state), dict(gh)
+    try:
+        config.ROOT = Path(folder)
+        updates.RUNNING = local
+        updates._state.update(checked=0, result=None, seen="", notes=None)
+        gh.update(top=published, compare=R(404))
+        updates.httpx.get = fake_get
+        check("unpublished local work is not an available downgrade", updates.check(force=True), None)
+    finally:
+        config.ROOT = real_root
+        updates.RUNNING = saved_running
+        updates._state.update(saved_state)
+        gh.clear(); gh.update(saved_gh)
+
 # ---- only the owner is told
 updates.httpx.get = fake_get
 c = TestClient(server.app, base_url="http://127.0.0.1:8765")
