@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PeakCutPro Studio</title>
+<link rel="icon" href="/brand/favicon.svg?v=studio1" type="image/svg+xml">
+<link rel="stylesheet" href="/assets/studio.css?v=20261201-3">
+<script defer src="/assets/studio.js?v=20261201-3"></script>
+</head>
+<body>
+<header class="topbar">
+  <a class="brand" href="/app"><img src="/brand/logo-light.svg?v=studio1" alt="PeakCutPro" width="178" height="36"></a>
+  <span class="app-label">STUDIO <span class="pill">v1</span></span>
+  <div class="project-heading"><label class="sr" for="project-name">Project name</label><input id="project-name" maxlength="120" value="Untitled project" disabled><span id="save-state" role="status">Open or create a project</span></div>
+  <button id="undo" title="Undo (Ctrl+Z)" disabled>↶ Undo</button><button id="redo" title="Redo (Ctrl+Shift+Z)" disabled>↷</button>
+  <button id="save-button" disabled>Save</button><button id="export-button" class="primary" disabled>Export MP4 ↗</button>
+</header>
+<div id="notice" role="status" hidden></div>
+<div id="stale-banner" class="warning" role="alert" hidden>This project changed on the server. Your draft is preserved. <button id="reload-project">Reload server version…</button><button id="download-draft">Download my draft</button></div>
+<div class="workspace">
+  <aside class="library panel">
+    <a class="back" href="/app">← Back to videos</a>
+    <div class="panel-title"><h1>Project library</h1><button id="new-project" class="small" title="Create a new project">＋ New</button></div>
+    <div id="project-list" aria-label="Saved projects"><p class="muted">Loading projects…</p></div>
+    <section class="media-section"><div class="panel-title"><h2>Source media</h2><span class="muted">01</span></div>
+      <p class="muted">One video per project. Source files stay unchanged.</p>
+      <label class="upload"><span>＋ Upload video</span><input id="video-upload" type="file" accept=".mp4,.mov,.mkv,.webm,.m4v,.avi,.ts,.mpeg,.mpg" disabled></label>
+      <progress id="upload-progress" max="100" value="0" hidden></progress><p id="upload-status" class="muted" role="status"></p>
+      <div id="asset-list"></div>
+      <p class="limit">Up to 1 GiB · 30 min · 4K source<br>Native preview works best with H.264 MP4 / WebM.</p>
+      <p class="limit">Text baked into a rendered clip cannot be removed. Import the original video for clean captions.</p>
+    </section>
+    <section><h2>Render & task queue</h2><div id="task-list"><p class="muted">Your caption and export tasks appear here.</p></div></section>
+  </aside>
+  <main class="editor">
+    <section class="monitor panel" aria-label="Video preview">
+      <div class="panel-title"><h2>Program monitor</h2><span id="preview-spec" class="muted">9:16 · 720p</span></div>
+      <div class="preview-well"><canvas id="preview" width="720" height="1280" aria-label="Edited video preview"></canvas><div id="preview-empty"><span class="empty-mark">▷</span><h2>Your story starts here</h2><p>Create a project and upload a video,<br>or open a clip from your video library.</p></div></div>
+      <video id="source-video" playsinline preload="metadata" hidden></video><audio id="music-audio" preload="metadata" loop></audio>
+      <p id="codec-error" class="warning" hidden>Browser could not decode this source. Try an H.264 MP4 or WebM in a new project. Server export may still work.</p>
+      <div class="transport"><button id="jump-start" aria-label="Go to start" disabled>⏮</button><button id="play" class="play" disabled aria-label="Play timeline">▶</button><output id="time-readout">00:00.000 / 00:00.000</output><span class="grow"></span><span id="source-readout" class="muted">Source —</span></div>
+    </section>
+    <section class="timeline-panel panel">
+      <div class="panel-title"><div><h2>Sequence</h2><span class="muted">Output time · click a segment to edit</span></div><button id="split-segment" disabled>Split at playhead</button><button id="remove-segment" disabled>Remove</button></div>
+      <label class="sr" for="playhead">Output playhead in seconds</label><input id="playhead" type="range" min="0" max="0" step="0.001" value="0" disabled>
+      <div class="track-row"><span class="track-name">V1</span><div id="timeline" aria-label="Timeline segments"></div></div>
+      <div class="track-row"><span class="track-name">CC</span><div id="caption-track" class="track-empty">Generate captions or add words manually</div></div>
+      <div class="track-row"><span class="track-name">A1</span><div id="music-track" class="track-empty">Original audio · optional music</div></div>
+      <p class="limit">Preview uses continuous time. Export: 30 fps video / 48 kHz audio; sub-frame cuts may have no distinct picture frame.</p>
+    </section>
+  </main>
+  <aside class="inspector panel">
+    <div class="panel-title"><h2>Edit properties</h2><span class="pill">NON-DESTRUCTIVE</span></div>
+    <fieldset id="properties" disabled>
+    <details open><summary>Canvas & framing</summary><div class="fields two">
+      <label>Aspect<select id="canvas-aspect"><option>9:16</option><option>16:9</option><option>1:1</option></select></label>
+      <label>Resolution<select id="canvas-resolution"><option value="720">720p</option><option value="1080">1080p</option></select></label>
+      <label>Fit<select id="canvas-fit"><option value="contain">Contain / letterbox</option><option value="crop">Crop to fill</option></select></label><label>Background<input id="canvas-background" type="color"></label>
+    </div></details>
+    <details open><summary>Selected segment <span id="selected-label"></span></summary>
+      <div id="segment-fields"><div class="fields two"><label>Source in (seconds)<input id="segment-in" type="number" min="0" step="0.001"></label><label>Source out (seconds)<input id="segment-out" type="number" min="0" step="0.001"></label></div>
+      <div class="fields two"><label>Crop X (0–1)<input id="crop-x" type="number" min="0" max="1" step="0.01"></label><label>Crop Y (0–1)<input id="crop-y" type="number" min="0" max="1" step="0.01"></label><label>Crop width (0–1)<input id="crop-w" type="number" min="0.001" max="1" step="0.01"></label><label>Crop height (0–1)<input id="crop-h" type="number" min="0.001" max="1" step="0.01"></label></div>
+      <label>Original audio volume <input id="segment-volume" type="range" min="0" max="2" step="0.05"></label><div class="button-row"><button id="move-left">← Move earlier</button><button id="move-right">Move later →</button><button id="restore-segment">Full source</button></div></div>
+      <p id="no-segment" class="muted">Select a segment, or restore the source below.</p><button id="add-source-segment">＋ Add full source segment</button>
+    </details>
+    <details open><summary>Captions <span id="word-count" class="muted">0 words</span></summary>
+      <p class="muted">Speech recognition uses the configured ASR (local by default). This is separate from AI post text.</p>
+      <div class="button-row"><label>Speech language<select id="caption-lang"><option value="en">English</option><option value="ar">Arabic</option></select></label><button id="generate-captions" class="accent">Generate captions</button></div>
+      <label class="check"><input id="caption-enabled" type="checkbox"> Burn captions into export</label>
+      <div class="fields two"><label>Font<select id="caption-font"><option>Arial</option><option>DejaVu Sans</option><option>Poppins ExtraBold</option><option>Anton</option><option>Bangers</option><option>Montserrat ExtraBold</option><option>Noto Sans</option></select></label><label>Size (output pixels)<input id="caption-size" type="number" min="12" max="200"></label><label>Color<input id="caption-color" type="color"></label><label>Position<select id="caption-position"><option value="bottom">Bottom</option><option value="center">Center</option><option value="top">Top</option></select></label><label class="check"><input id="caption-highlight" type="checkbox"> Highlight word</label><label>Highlight color<input id="caption-highlight-color" type="color"></label></div>
+      <p class="limit">Word times are SOURCE seconds and survive cuts. 20,000 words maximum; 30 per page.</p>
+      <div id="word-editor"></div><div class="button-row"><button id="words-prev" aria-label="Previous words">←</button><span id="words-page" class="muted"></span><button id="words-next" aria-label="Next words">→</button><button id="add-word">＋ Word</button></div>
+      <a id="captions-download" class="text-link" href="#">Download saved captions (.srt)</a>
+    </details>
+    <details><summary>Text overlays <span id="overlay-count" class="muted"></span></summary><p class="limit">Times are OUTPUT seconds. Maximum 50 overlays.</p><div id="overlay-editor"></div><button id="add-overlay">＋ Add text overlay</button></details>
+    <details><summary>Music & audio</summary><p class="muted">One optional music file, looped over the output. Maximum 100 MiB.</p><label class="upload"><span>＋ Upload music</span><input id="music-upload" type="file" accept=".mp3,.wav,.m4a,.aac,.ogg,.flac,.opus"></label><label class="check"><input id="music-enabled" type="checkbox"> Include uploaded music</label><label>Music volume<input id="music-volume" type="range" min="0" max="2" step="0.05"></label><p id="music-label" class="muted">No music uploaded</p></details>
+    <details><summary>Title & description</summary><p class="muted">Generate suggestions from selected captions using your configured AI provider. This explicit action may cost money. Nothing is posted.</p><button id="generate-metadata">Generate title & description with AI</button><div id="metadata-suggestions"></div><label>Title<input id="post-title" maxlength="100"></label><button class="small" id="copy-title">Copy title</button><label>Description<textarea id="post-description" maxlength="5000" rows="4"></textarea></label><button class="small" id="copy-description">Copy description</button><label>Hashtags (space separated)<textarea id="post-hashtags" rows="2"></textarea></label><button id="save-post">Save post text</button></details>
+    </fieldset>
+  </aside>
+</div>
+<footer><span>PeakCutPro Studio</span><span>Source captions → edited sequence → your export</span><span>Space play/pause · Ctrl+Z undo</span></footer>
+</body></html>
