@@ -132,23 +132,57 @@ class RealExport(unittest.TestCase):
             source = Path(folder) / "colors.mp4"
             subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i",
                 "color=c=red:size=64x64:rate=30:duration=1", "-f", "lavfi", "-i",
-                "color=c=blue:size=64x64:rate=30:duration=1", "-filter_complex", "[0:v][1:v]concat=n=2:v=1:a=0[v]",
-                "-map", "[v]", "-c:v", "libx264", str(source)], check=True)
+                "color=c=blue:size=64x64:rate=30:duration=1", "-f", "lavfi", "-i", "sine=frequency=330:duration=1",
+                "-f", "lavfi", "-i", "sine=frequency=880:duration=1", "-filter_complex",
+                "[0:v][1:v]concat=n=2:v=1:a=0[v];[2:a][3:a]concat=n=2:v=0:a=1[a]",
+                "-map", "[v]", "-map", "[a]", "-c:v", "libx264", "-c:a", "aac", str(source)], check=True)
             p = project()
             p["canvas"].update(aspect="1:1", fit="crop")
             p["captions"]["enabled"] = False
+            p["assets"][0]["has_audio"] = True
             p["overlays"] = []
             segment = p["segments"][1]
-            p["segments"] = [dict(segment, id=str(i), **{"in": i % 2, "out": i % 2 + .11}) for i in range(12)]
-            target = Path(folder) / "out.mp4"
-            self.r.render_project(p, {"v": source}, target)
-            raw = subprocess.check_output(["ffmpeg", "-v", "error", "-i", str(target),
-                "-vf", "scale=1:1", "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"])
-            # Midpoints chosen independently from source/output mapping. Red and blue must alternate.
-            for i, timestamp in enumerate((.05, .16, .27, .38, .49, .60, .71, .82, .93, 1.04, 1.15, 1.26)):
-                index = round(timestamp*30)*3
-                red, _green, blue = raw[index:index+3]
-                self.assertEqual(red > blue, i % 2 == 0, f"Timeline drift at {timestamp}s")
+            from decimal import Decimal
+            # Expected content is evaluated at EVERY output frame from independently summed
+            # decimal edit boundaries, not from renderer helpers or container durations.
+            for case, spans in [("fifty-ms", [".05"]*24),
+                                ("variable", [".11", ".07", ".13", ".05"]*6),
+                                ("subframe", [".01", ".005", ".025", ".015"]*6)]:
+                with self.subTest(case=case):
+                    p["segments"] = [dict(segment, id=str(i), **{"in": i % 2, "out": i % 2 + float(span)})
+                                     for i, span in enumerate(spans)]
+                    target = Path(folder) / (case + ".mp4")
+                    self.r.render_project(p, {"v": source}, target)
+                    raw = subprocess.check_output(["ffmpeg", "-v", "error", "-i", str(target),
+                        "-vf", "scale=1:1", "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"])
+                    boundaries, end = [], Decimal(0)
+                    for span in spans:
+                        end += Decimal(span)
+                        boundaries.append(end)
+                    expected = []
+                    frame = 0
+                    while Decimal(frame)/30 < end:
+                        owner = next(i for i, boundary in enumerate(boundaries) if Decimal(frame)/30 < boundary)
+                        expected.append("R" if owner % 2 == 0 else "B")
+                        frame += 1
+                    observed = ["R" if raw[i] > raw[i+2] else "B" for i in range(0, len(raw), 3)]
+                    self.assertEqual("".join(observed), "".join(expected))
+                    import numpy as np
+                    audio_raw = subprocess.check_output(["ffmpeg", "-v", "error", "-i", str(target),
+                        "-map", "0:a:0", "-f", "f32le", "-ac", "1", "-ar", "48000", "pipe:1"])
+                    audio = np.frombuffer(audio_raw, dtype="<f4")
+                    start = Decimal(0)
+                    for i, boundary in enumerate(boundaries):
+                        if boundary-start < Decimal(".04"):
+                            start = boundary
+                            continue  # A 20ms frequency window cannot isolate a shorter edit.
+                        midpoint = float((start + boundary)/2)
+                        center = round(midpoint*48000)
+                        window = audio[center-480:center+480]
+                        spectrum = abs(np.fft.rfft(window*np.hanning(len(window))))
+                        frequency = np.fft.rfftfreq(len(window), 1/48000)[spectrum.argmax()]
+                        self.assertEqual(frequency < 600, i % 2 == 0, f"Audio drift at {midpoint}s")
+                        start = boundary
 
     def test_rejects_renamed_playlist_without_reading_referenced_media(self):
         with tempfile.TemporaryDirectory(prefix="pc-render-test-") as folder:

@@ -1,6 +1,7 @@
 """Non-destructive Studio timeline export. Only server-built filters reach FFmpeg."""
 from collections import deque
 import json
+import math
 import os
 from pathlib import Path
 import queue
@@ -246,13 +247,24 @@ def render_project(project, assets, destination, on_progress=None, cancel_event=
             _ass(project, work / "text.ass", width, height)
             write_srt(project, staged_srt)
             common = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-nostdin", "-progress", "pipe:1"]
-            encoder = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-pix_fmt", "yuv420p",
-                       "-maxrate", "12M", "-bufsize", "24M", "-threads", "2", "-c:a", "aac", "-b:a", "128k",
-                       "-ar", "48000", "-ac", "2", "-fs", str(MAX_OUTPUT_BYTES)]
+            video_encoder = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-pix_fmt", "yuv420p",
+                             "-maxrate", "12M", "-bufsize", "24M", "-threads", "2", "-fs", str(MAX_OUTPUT_BYTES)]
+            encoder = video_encoder + ["-c:a", "aac", "-b:a", "128k", "-ar", "48000", "-ac", "2"]
             files = []
+            offset = 0.0
+            pcm = work / "timeline.pcm"
+            pcm.touch()
             for i, segment in enumerate(project["segments"]):
                 _check(cancel_event)
                 span = segment["out"] - segment["in"]
+                end = offset + span
+                # An output frame k belongs to the edit containing k/30. Quantize cumulative
+                # boundaries ONCE; rounding each span independently loses later edits.
+                first_frame = math.ceil(offset * 30 - 1e-7)
+                next_frame = math.ceil(end * 30 - 1e-7)
+                frames = next_frame - first_frame
+                phase = max(0, first_frame/30 - offset)
+                samples = round(end * 48000) - round(offset * 48000)
                 command = common + INPUT_FLAGS + ["-ss", str(segment["in"]), "-t", str(span),
                                                    "-i", str(Path(assets[segment["asset_id"]]).resolve())]
                 audio = metadata[segment["asset_id"]]["has_audio"]
@@ -267,27 +279,47 @@ def render_project(project, assets, destination, on_progress=None, cancel_event=
                     vf += f"increase,crop={width}:{height}"
                 else:
                     vf += f"decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=0x{project['canvas']['background'][1:]}"
-                vf += ",setsar=1,fps=30,setpts=PTS-STARTPTS"
-                af = (f"aresample=async=1:first_pts=0,volume={segment['volume']},apad,atrim=duration={span},"
+                vf += (f",setsar=1,setpts=PTS-STARTPTS-{phase}/TB,"
+                       "tpad=stop_mode=clone:stop_duration=0.066667,fps=30:start_time=0,setpts=N/(30*TB)")
+                af = (f"aresample=48000:async=1:first_pts=0,volume={segment['volume']},apad,atrim=end_sample={samples},"
                       "asetpts=PTS-STARTPTS")
                 filename = f"seg{i:03}.mp4"
-                command += ["-map", "0:V:0", "-map", "0:a:0" if audio else "1:a:0", "-vf", vf,
-                            "-af", af, "-t", str(span), *encoder, filename]
+                if frames:
+                    command += ["-map", "0:V:0", "-an", "-vf", vf, "-frames:v", str(frames),
+                                *video_encoder, "-video_track_timescale", "30000", filename]
+                audio_file = work / "piece.pcm"
+                if samples:
+                    command += ["-map", "0:a:0" if audio else "1:a:0", "-vn", "-af", af,
+                                "-ac", "2", "-ar", "48000", "-c:a", "pcm_s16le", "-f", "s16le", "piece.pcm"]
+                if not frames and not samples:
+                    offset = end
+                    continue
                 _run(command, work, cancel_event, lambda value, n=i: notify(.75*(n+value)/len(project["segments"])),
                      span, min(3600, max(120, span*30)), storage)
-                if (work / filename).stat().st_size >= MAX_OUTPUT_BYTES - 1024**2:
-                    raise ValueError("Export exceeds the 8 GiB media-file limit. Shorten the timeline and retry.")
-                files.append(f"file '{filename}'\n")
+                if frames:
+                    if (work / filename).stat().st_size >= MAX_OUTPUT_BYTES - 1024**2:
+                        raise ValueError("Export exceeds the 8 GiB media-file limit. Shorten the timeline and retry.")
+                    files.append(f"file '{filename}'\n")
+                if samples:
+                    if audio_file.stat().st_size != samples * 4:
+                        raise RuntimeError("The rendered audio is incomplete. Check the source file and retry.")
+                    with pcm.open("ab") as joined, audio_file.open("rb") as piece:
+                        while chunk := piece.read(1024 * 1024):
+                            _check(cancel_event)
+                            joined.write(chunk)
+                    audio_file.unlink()
+                offset = end
             (work / "list.txt").write_text("".join(files), encoding="ascii")
             command = common + ["-protocol_whitelist", "file,pipe", "-format_whitelist", "concat," + DIRECT_FORMATS,
-                                "-f", "concat", "-safe", "1", "-i", "list.txt"]
+                                "-f", "concat", "-safe", "1", "-i", "list.txt",
+                                "-f", "s16le", "-ar", "48000", "-ac", "2", "-i", "timeline.pcm"]
             music = project.get("music")
             if music:
                 command += INPUT_FLAGS + ["-stream_loop", "-1", "-i", str(Path(assets[music["asset_id"]]).resolve())]
-                command += ["-filter_complex", f"[1:a]volume={music['volume']}[m];[0:a][m]amix=inputs=2:duration=first:normalize=0[a]",
+                command += ["-filter_complex", f"[2:a]volume={music['volume']}[m];[1:a][m]amix=inputs=2:duration=first:normalize=0[a]",
                             "-map", "0:v:0", "-map", "[a]"]
             else:
-                command += ["-map", "0:v:0", "-map", "0:a:0"]
+                command += ["-map", "0:v:0", "-map", "1:a:0"]
             command += ["-vf", "ass=text.ass:fontsdir=fonts", "-t", str(duration), *encoder,
                         "-movflags", "+faststart", str(staged.resolve())]
             _run(command, work, cancel_event, lambda value: notify(.75+.24*value), duration,

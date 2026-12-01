@@ -315,15 +315,14 @@ def _transcribe(project, assets, lang, event, progress):
         raise ValueError("This video has no audio track. Choose a video with speech to generate captions.")
     with tempfile.TemporaryDirectory(prefix="pca-") as temporary:
         work = Path(temporary)
-        # Uploaded containers are read only by direct demuxers. Existing media.extract_audio then sees
-        # a server-written PCM container, never a renamed playlist or a media-controlled external reference.
+        # Normalize once through our cancellable helper. This is already mono 16kHz PCM16,
+        # so media.load_audio can read it directly without a second uncontrolled FFmpeg pass.
         render._run(["ffmpeg", "-v", "error", "-y", "-nostdin", *render.INPUT_FLAGS,
             "-i", str(assets[source["id"]]), "-map", "0:a:0", "-vn", "-ac", "1", "-ar", "16000",
             "-t", str(source["duration"]), "-af", "aresample=async=1:first_pts=0", "-c:a", "pcm_s16le", "safe.wav"],
             work, event, timeout=180)
         render._check(event)
-        media.extract_audio(work / "safe.wav", work / "speech.wav")
-        audio = media.load_audio(work / "speech.wav")
+        audio = media.load_audio(work / "safe.wav")
         render._check(event)
 
         words = []

@@ -233,10 +233,32 @@ class Tasks(unittest.TestCase):
             if errors:
                 raise errors[0]
             return [{"w": "heard", "s": 0, "e": .8}]
-        with patch("studio.transcribe.model_ready", return_value=True), patch("studio.transcribe.transcribe", recognize):
+        with patch("studio.transcribe.model_ready", return_value=True), patch("studio.transcribe.transcribe", recognize), \
+                patch("studio.media.run", side_effect=RuntimeError("An uncontrolled extraction subprocess was invoked")):
             result = self.execute(task)
         self.assertEqual(result["status"], "succeeded")
         self.assertEqual(editor.get(p["id"])["captions"]["words"][0]["w"], "heard")
+
+    def test_cancel_during_caption_extraction_reaps_child_and_releases_worker(self):
+        p = self.video()
+        task = self.t.submit(p["id"], "captions", {"lang": "en"})
+        event = self.t._active[("owner_123", task["id"])]
+        original_popen = subprocess.Popen
+        children = []
+        def spawn(command, **kwargs):
+            child = original_popen([sys.executable, "-c", "import time;time.sleep(20)"], **kwargs)
+            children.append(child)
+            timer = threading.Timer(.1, event.set)
+            timer.start()
+            self.addCleanup(timer.cancel)
+            return child
+        with patch("studio.transcribe.model_ready", return_value=True), \
+                patch("studio.editor_render.subprocess.Popen", side_effect=spawn):
+            result = self.execute(task)
+        self.assertEqual(result["status"], "cancelled")
+        self.assertEqual(len(children), 1)
+        self.assertIsNotNone(children[0].poll(), "Cancelled extraction child is still alive")
+        self.assertFalse(self.t.busy())
 
     def test_real_worker_serializes_jobs_propagates_owner_and_starts_without_models(self):
         script = r'''
