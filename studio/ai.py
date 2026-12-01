@@ -455,17 +455,21 @@ def _parse(text):
 
 # ---------------------------------------------------------------- one call
 def call(model: str, prompt: str, schema: dict, timeout: float | None = None, temperature: float = 0.4,
-         images=None, thinking: str = ""):
+         images=None, thinking: str = "", *, check_cancel=None):
     """Ask one model. Returns (the parsed JSON answer, tokens sent, tokens written back).
 
     `timeout` is how long one answer may take. A live stream passes a short one, because a slow
     answer must not stop the recording. `images`: pictures shown with the question, as (bytes, type) pairs,
     for the models that can look at them. `thinking` is only understood by Gemini (a number is a thinking
-    budget, a word a thinking level) and is left out for every other service."""
+    budget, a word a thinking level) and is left out for every other service.
+    `check_cancel` may raise before each HTTP request, including compatibility negotiations;
+    a request already in flight is allowed to finish so its usage can be accounted for."""
     how = PROVIDERS[provider()][2]
     if how == "gemini":
-        return _gemini(model, prompt, schema, timeout, temperature, images=images, thinking=thinking)
-    return {"openai": _openai, "anthropic": _anthropic}[how](model, prompt, schema, timeout, temperature, images=images)
+        return _gemini(model, prompt, schema, timeout, temperature, images=images, thinking=thinking,
+                       check_cancel=check_cancel)
+    return {"openai": _openai, "anthropic": _anthropic}[how](model, prompt, schema, timeout, temperature,
+                                                            images=images, check_cancel=check_cancel)
 
 
 # ---------------------------------------------------------------- Gemini only: hearing sound
@@ -510,12 +514,13 @@ def timing_model() -> str:
     return os.environ.get("PEAKCUT_AI_TIMING_MODEL", "").strip() if can_hear() and _env_is_current() else ""
 
 
-def hear(model: str, prompt: str, audio: tuple, schema: dict, timeout: float | None = None, temperature: float = 0.4):
+def hear(model: str, prompt: str, audio: tuple, schema: dict, timeout: float | None = None, temperature: float = 0.4,
+         *, check_cancel=None):
     """Ask a Gemini model about a stretch of sound (bytes, type): (answer, tokens sent, tokens written), or None
     when the service in use can't listen."""
     if not can_hear() or not audio:
         return None
-    return _gemini(model, prompt, schema, timeout, temperature, audio=audio)
+    return _gemini(model, prompt, schema, timeout, temperature, audio=audio, check_cancel=check_cancel)
 
 
 def word_times(audio: tuple, lang: str = "", timeout: float = 180):
@@ -607,7 +612,7 @@ def _media_parts(images=None, audio=None) -> list:
     return parts
 
 
-def _gemini(model, prompt, schema, timeout=None, temperature=0.4, images=None, audio=None, thinking=""):
+def _gemini(model, prompt, schema, timeout=None, temperature=0.4, images=None, audio=None, thinking="", check_cancel=None):
     url = f"{base_url()}/{_gem(model)}:generateContent"
     headers = {"x-goog-api-key": key()}
     media = _media_parts(images, audio)
@@ -615,11 +620,15 @@ def _gemini(model, prompt, schema, timeout=None, temperature=0.4, images=None, a
     if thinking:                   # a number is a thinking budget (older models), a word a thinking level (newer ones)
         gen["thinkingConfig"] = {"thinkingBudget": int(thinking)} if str(thinking).isdigit() else {"thinkingLevel": str(thinking)}
     body = {"contents": [{"role": "user", "parts": media + [{"text": prompt}]}], "generationConfig": gen}
+    if check_cancel is not None:
+        check_cancel()
     r = httpx.post(url, json=body, headers=headers, timeout=timeout or 120)
     used_plain = False
     if r.status_code in (400, 422) and "api key" not in r.text.lower() and "api_key" not in r.text.lower():
         # Models like Gemma in the Gemini list support generateContent without responseSchema.
         plain = {"contents": [{"role": "user", "parts": media + [{"text": _wrapped(prompt, schema)}]}]}
+        if check_cancel is not None:
+            check_cancel()
         r = httpx.post(url, json=plain, headers=headers, timeout=timeout or 120)
         used_plain = True
     if r.status_code != 200:
@@ -687,7 +696,7 @@ def _from_events(text: str) -> dict:
     return {"choices": [{"message": message}], "usage": usage}
 
 
-def _openai(model, prompt, schema, timeout=None, temperature=0.4, images=None):
+def _openai(model, prompt, schema, timeout=None, temperature=0.4, images=None, check_cancel=None):
     headers = {"Authorization": f"Bearer {key()}"} if key() else {}
     content = _wrapped(prompt, schema)
     if images:
@@ -698,6 +707,8 @@ def _openai(model, prompt, schema, timeout=None, temperature=0.4, images=None):
     extras = [{"temperature": temperature, "response_format": {"type": "json_object"}}, {"response_format": {"type": "json_object"}}, {}]
     r = None
     for extra in extras:
+        if check_cancel is not None:
+            check_cancel()
         r = httpx.post(f"{base_url()}/chat/completions", json={**body, **extra}, headers=headers, timeout=timeout or 180)
         if r.status_code not in (400, 422):
             break
@@ -708,10 +719,12 @@ def _openai(model, prompt, schema, timeout=None, temperature=0.4, images=None):
     return _parse(data["choices"][0]["message"].get("content")), int(u.get("prompt_tokens") or 0), int(u.get("completion_tokens") or 0)
 
 
-def _anthropic(model, prompt, schema, timeout=None, temperature=0.4, images=None):
+def _anthropic(model, prompt, schema, timeout=None, temperature=0.4, images=None, check_cancel=None):
     content = [{"type": "image", "source": {"type": "base64", "media_type": typ, "data": base64.b64encode(raw).decode()}}
                for raw, typ in (images or [])] + [{"type": "text", "text": _wrapped(prompt, schema)}]
     body = {"model": model, "max_tokens": 8192, "temperature": temperature, "messages": [{"role": "user", "content": content}]}
+    if check_cancel is not None:
+        check_cancel()
     r = httpx.post(f"{base_url()}/messages", json=body, timeout=timeout or 180,
                    headers={"x-api-key": key(), "anthropic-version": "2023-06-01"})
     if r.status_code != 200:

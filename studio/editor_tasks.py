@@ -413,8 +413,10 @@ def _run_one(uid, tid):
                 _update(tid, stage="Generating post text suggestions")
                 render._check(event)
                 try:
-                    result = brain.post_text(text, title=project["name"])
+                    result = brain.post_text(text, title=project["name"], single_attempt=True,
+                                             check_cancel=lambda: render._check(event))
                 except Exception:
+                    render._check(event)
                     raise RuntimeError("Post text generation failed. Check AI settings and usage, then retry explicitly.") from None
                 # Enforce the public output contract even if an upstream provider changes shape.
                 post = {"title": result["title"], "description": result["description"], "hashtags": result["hashtags"]}

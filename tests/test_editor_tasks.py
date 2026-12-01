@@ -139,6 +139,98 @@ class Tasks(unittest.TestCase):
         self.assertEqual(result["result"]["title"], "Suggestion")
         self.assertEqual(editor.get(p["id"])["post"]["title"], "Mine")
 
+    def metadata_task(self):
+        p = self.video()
+        aid = p["assets"][0]["id"]
+        p["captions"]["words"] = [{"id": str(i), "asset_id": aid, "w": word,
+            "s": i*.1, "e": i*.1+.05} for i, word in enumerate(["one", "two", "three", "four"])]
+        editor.save(p["id"], {"revision": p["revision"], "captions": p["captions"]})
+        return self.t.submit(p["id"], "metadata")
+
+    def test_metadata_unreadable_has_one_paid_attempt_and_explicit_retry(self):
+        from studio import ai, brain
+        task = self.metadata_task()
+        calls, recorded = [], []
+        def provider(model, *args, **kwargs):
+            calls.append(model)
+            if len(calls) == 1:
+                raise ai.Unreadable("Unusable paid answer", sent=10, wrote=20)
+            return {"title": "Suggestion", "description": "Grounded", "hashtags": []}, 3, 4
+        with patch.object(config, "ai_ready", return_value=True), \
+                patch.object(ai, "models", return_value=["first", "fallback"]), \
+                patch.object(ai, "call", side_effect=provider), \
+                patch.object(brain.usage, "record", side_effect=lambda *row: recorded.append(row)):
+            result = self.execute(task)
+            self.assertEqual(calls, ["first"])
+            self.assertEqual(result["status"], "failed")
+            self.assertIn("retry explicitly", result["error"])
+            self.assertEqual(recorded, [(10, 20, "Clip: post text")])
+            retry = self.t.retry(task["id"])
+            self.assertNotEqual(retry["id"], task["id"])
+            self.assertEqual(self.execute(retry)["status"], "succeeded")
+            self.assertEqual(calls, ["first", "first"])
+            self.assertEqual(recorded[-1], (3, 4, "Clip: post text"))
+            self.assertEqual(self.t.get(task["id"])["status"], "failed")
+
+    def test_metadata_cancelled_in_flight_keeps_usage_and_never_calls_again(self):
+        from studio import ai, brain
+        for unreadable in (True, False):
+            with self.subTest(unreadable=unreadable):
+                task = self.metadata_task()
+                calls, recorded = [], []
+                def provider(model, *args, **kwargs):
+                    calls.append(model)
+                    if len(calls) == 1:
+                        self.t.cancel(task["id"])
+                        if unreadable:
+                            raise ai.Unreadable("Unusable paid answer", sent=10, wrote=20)
+                    return {"title": "Suggestion", "description": "Grounded", "hashtags": []}, 10, 20
+                with patch.object(config, "ai_ready", return_value=True), \
+                        patch.object(ai, "models", return_value=["first", "fallback"]), \
+                        patch.object(ai, "call", side_effect=provider), \
+                        patch.object(brain.usage, "record", side_effect=lambda *row: recorded.append(row)):
+                    result = self.execute(task)
+                self.assertEqual(calls, ["first"])
+                self.assertEqual(result["status"], "cancelled")
+                self.assertIsNone(result["result"])
+                self.assertEqual(recorded, [(10, 20, "Clip: post text")])
+
+    def test_metadata_provider_failure_does_not_wait_retry_or_fallback(self):
+        from studio import ai, brain
+        for status in (429, 503, 401):
+            with self.subTest(status=status):
+                task = self.metadata_task()
+                with patch.object(config, "ai_ready", return_value=True), \
+                        patch.object(ai, "models", return_value=["first", "fallback"]), \
+                        patch.object(ai, "call", side_effect=ai.AIError(f"HTTP {status}")) as provider, \
+                        patch.object(brain.time, "sleep") as sleep, \
+                        patch.object(brain, "_provider_trouble"):
+                    result = self.execute(task)
+                self.assertEqual(provider.call_count, 1)
+                sleep.assert_not_called()
+                self.assertEqual(result["status"], "failed")
+
+    def test_metadata_cancel_during_http_negotiation_stops_real_helper_chain(self):
+        import httpx
+        from studio import ai
+        for provider in ("gemini", "openai"):
+            for status in (400, 422):
+                with self.subTest(provider=provider, status=status):
+                    task = self.metadata_task()
+                    requests = []
+                    def post(*args, **kwargs):
+                        requests.append(kwargs["json"])
+                        self.t.cancel(task["id"])
+                        return httpx.Response(status, json={"error": "unsupported option"})
+                    with patch.object(config, "ai_ready", return_value=True), \
+                            patch.object(ai, "models", return_value=["first", "fallback"]), \
+                            patch.object(ai, "provider", return_value=provider), \
+                            patch.object(ai.httpx, "post", side_effect=post):
+                        result = self.execute(task)
+                    self.assertEqual(len(requests), 1)
+                    self.assertEqual(result["status"], "cancelled")
+                    self.assertIsNone(result["result"])
+
     def test_valid_unicode_metadata_remains_readable_after_persistence(self):
         p = self.video()
         aid = p["assets"][0]["id"]

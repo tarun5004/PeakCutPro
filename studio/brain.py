@@ -288,40 +288,57 @@ def retry_wait(e, attempt, timeout=None):
     return min(float(wait), LIVE_MAX_WAIT if timeout else MAX_WAIT)
 
 
-def ask_ai(prompt, schema=None, purpose="AI call", timeout=None, audio=None, temperature=0.4, cheap=False, images=None):
+def ask_ai(prompt, schema=None, purpose="AI call", timeout=None, audio=None, temperature=0.4, cheap=False, images=None,
+           *, single_attempt=False, check_cancel=None):
     """Try each model in order, with retries for rate limits and overloads (see retry_wait).
     Returns (the answer, the model that gave it, tokens used) and notes the tokens in the usage record.
 
     `audio` (bytes, type): a stretch of sound the model listens to. Only Gemini can, so with any other service this
     raises at once and the caller carries on with the local transcript. `images`: pictures, as (bytes, type) pairs.
-    `cheap`: a small job (proofreading), done on the models set for that (PEAKCUT_AI_FIX_MODELS) when there are."""
+    `cheap`: a small job (proofreading), done on the models set for that (PEAKCUT_AI_FIX_MODELS) when there are.
+    `single_attempt`: explicit Studio actions use only the first model, without retries or fallback.
+    `check_cancel`: optional raising callback, also checked before each underlying HTTP request.
+    Usage from a completed request is recorded before checking cancellation again."""
     if not config.ai_ready():
         raise RuntimeError("The AI is not set up on this server.")
     if audio and not ai.can_hear():
         raise RuntimeError("The AI service in use can't listen to audio.")
     names = ai.audio_models() if audio else ai.fix_models() if cheap else ai.models()
+    if single_attempt:
+        names = names[:1]
     thinking = ai.fix_thinking() if cheap else ""
+    cancellation = {"check_cancel": check_cancel} if check_cancel is not None else {}
     last = None
     for model in names:
-        for attempt in range(TRIES):
+        for attempt in range(1 if single_attempt else TRIES):
+            if check_cancel is not None:
+                check_cancel()
             try:
                 if audio:
-                    out, sent, wrote = ai.hear(model, prompt, audio, schema or SCHEMA, timeout, temperature)
+                    out, sent, wrote = ai.hear(model, prompt, audio, schema or SCHEMA, timeout, temperature, **cancellation)
                 else:
                     out, sent, wrote = ai.call(model, prompt, schema or SCHEMA, timeout, temperature, images=images,
-                                               thinking=thinking)
+                                               thinking=thinking, **cancellation)
             except ai.Unreadable as e:       # it answered (and the tokens count), but the answer can't be used
                 usage.record(e.sent, e.wrote, purpose)
+                if check_cancel is not None:
+                    check_cancel()
                 last = e
                 continue
             except Exception as e:  # noqa: BLE001
+                if check_cancel is not None:
+                    check_cancel()
                 last = e
+                if single_attempt:
+                    break
                 wait = retry_wait(e, attempt, timeout)
                 if wait is None or ("HTTP 5" in str(e) and model != names[-1]):
                     break                    # a busy model is not waited on when another one can answer straight away
                 time.sleep(wait)
                 continue
             usage.record(sent, wrote, purpose)
+            if check_cancel is not None:
+                check_cancel()
             ai.clear_problem()
             return out, model, sent + wrote
     ai.note_problem(last)
@@ -550,14 +567,15 @@ def describe(text, title="", uploader="", game=None, timeout=None):
         return blank
 
 
-def post_text(text, title="", uploader="", game=None):
+def post_text(text, title="", uploader="", game=None, *, single_attempt=False, check_cancel=None):
     """A fresh title, description and hashtags for a clip that is already made, from what is said in it.
     Nothing is saved here: the person reads it and decides. Says plainly why when it can't.
     On a game stream the AI reads the same game rules as when the clip was found."""
     if len(text.split()) < 4:
         raise ValueError("Too few words are spoken in this clip for the AI to write about it. Write the post text yourself.")
     out, _m, _u = ask_ai(_one_prompt("Write the post text for this short clip. The person posting it will read it first.",
-                                     text, title, uploader, game), purpose="Clip: post text")
+                                     text, title, uploader, game), purpose="Clip: post text",
+                          single_attempt=single_attempt, check_cancel=check_cancel)
     c = _first(out)
     c = _tidy(c, 0, 0, game) if c else None
     if not c or not (c["title"] or c["description"]):
