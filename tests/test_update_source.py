@@ -14,7 +14,7 @@ from unittest.mock import patch
 exists = Path.exists
 with patch.object(Path, "exists", lambda p: False if p.name == ".env" else exists(p)):
     from studio import config, updates
-print(json.dumps({"repo": updates.REPO, "branch": updates.BRANCH}))
+print(json.dumps({"repo": updates.REPO, "branch": updates.BRANCH, "repo_url": config.REPO_URL}))
 '''
 fails = []
 
@@ -39,9 +39,12 @@ with tempfile.TemporaryDirectory(prefix="pc-update-source-") as data:
     defaults = probe()
     check("updates default to PeakCutPro", defaults["repo"], "tarun5004/PeakCutPro")
     check("updates default to main", defaults["branch"], "main")
-    custom = probe(PEAKCUT_UPDATE_REPO="example/custom", PEAKCUT_UPDATE_BRANCH="release")
+    check("the dashboard links to PeakCutPro", defaults["repo_url"], "https://github.com/tarun5004/PeakCutPro")
+    custom = probe(PEAKCUT_UPDATE_REPO="example/custom", PEAKCUT_UPDATE_BRANCH="release",
+                   PEAKCUT_REPO_URL="https://github.com/example/custom")
     check("an explicit update repository is preserved", custom["repo"], "example/custom")
     check("an explicit update branch is preserved", custom["branch"], "release")
+    check("an explicit dashboard repository link is preserved", custom["repo_url"], "https://github.com/example/custom")
 
 print("ALL PASSED" if not fails else f"{len(fails)} failed")
 sys.exit(1 if fails else 0)

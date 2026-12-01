@@ -173,12 +173,18 @@ With a git install, press **Update now** on the notice in the dashboard, or swit
 automatically** (off by default). It waits until nothing is recording or being made, and keeps the old version if the
 new one can't start. To do it by hand instead:
 
-PeakCut checks GitHub once a minute while it runs. When a newer version is out, the dashboard shows a notice
+PeakCutPro checks `tarun5004/PeakCutPro` on GitHub once a minute while it runs. When a newer version is out, the
+dashboard shows a notice
 within a minute or two (no restart needed), with what changed
 and how to update: ask your AI coding assistant to do it (the notice has a sentence to paste), or run
 `git pull && pip install -r requirements.txt` in the PeakCut folder and restart it (with Docker:
 `git pull && docker compose up -d --build`). Your `.env`, keys and clips are not touched. Only the two commit ids
 are sent to GitHub; set `PEAKCUT_UPDATE_CHECK=0` to turn the check off.
+
+`PEAKCUT_UPDATE_REPO` and `PEAKCUT_UPDATE_BRANCH` override the update source; keep them aligned with the repository
+and tracking branch used by this checkout's `git pull`. `PEAKCUT_REPO_URL` changes only the dashboard source-code
+link. Changes from the original PeakCut project are reviewed and imported separately, preserving this repository's
+independent Git history.
 
 ## Deploy
 
