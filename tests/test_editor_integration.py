@@ -121,7 +121,6 @@ class TestStudioIntegration(unittest.TestCase):
                 account.delete_account(user.id)
         self.assertIsNotNone(auth.get_user(user.id))
 
-    @unittest.skipUnless((Path(__file__).resolve().parent.parent / "web" / "studio.html").exists(), "UI task pending")
     def test_studio_page_and_assets(self):
         page = self.client.get("/app/studio")
         self.assertEqual(page.status_code, 200)
