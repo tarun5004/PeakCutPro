@@ -195,6 +195,9 @@ def delete_account(uid: str) -> dict:
     if u.is_admin:
         raise Busy("Admin accounts can't be deleted. Make it a normal account first.")
     with ctx.as_user(uid):
+        from . import editor, editor_tasks
+        if editor.intake_busy(uid) or editor_tasks.busy(uid):
+            raise Busy("Studio is working. Finish or cancel its tasks and uploads before deleting the account.")
         for s in list(live.SESSIONS.values()):
             if s.job.get("user") == uid and not s.finished:
                 raise Busy("A stream is still being recorded. Stop the recording first.")

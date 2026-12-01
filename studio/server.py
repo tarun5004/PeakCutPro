@@ -25,6 +25,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 from . import admin as admins
 from . import campaigns, discover
 from . import account, load, shortcut, updates
+from . import editor, editor_api
 from . import (accounts, ai, alerts, auth, brain, config, creators, ctx, db, jobs, live, media, posting,
                profiles, render, safe, templates, transcribe, usage)
 
@@ -38,7 +39,8 @@ def _quiet(fn):
         print(f"  {e}", flush=True)
 
 
-app = FastAPI(title="PeakCut", docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(title="PeakCutPro", docs_url=None, redoc_url=None, openapi_url=None)
+app.include_router(editor_api.router)
 WEB = config.ROOT / "web"
 OPEN = ("/api/auth/", "/pub/", "/api/public", "/auth/google/", "/auth/verify", "/brand/", "/assets/", "/webhooks/meta/", "/healthz", "/favicon.ico", "/robots.txt", "/sitemap.xml")
 PAGES = {"/": "landing.html", "/login": "auth.html", "/signup": "auth.html", "/reset": "reset.html",
@@ -101,6 +103,8 @@ def _startup():
         from . import fetch_model
         threading.Thread(target=lambda: _quiet(fetch_model.ensure), daemon=True).start()
     jobs.start()
+    from . import editor_tasks
+    editor_tasks.start()
     live.start()
     posting.start()
     updates.note_version(used_before=any(config.USERS_DIR.glob("*/*")))
@@ -135,6 +139,10 @@ class Gate:
             piece = method == "PUT" and path.startswith("/api/upload/")
             cap = ((min(config.MAX_UPLOAD_MB, config.UPLOAD_PART_MB) if piece else config.MAX_UPLOAD_MB) + 8) * 1024 * 1024 \
                 if path == "/api/upload" or piece else 256 * 1024
+            if path.startswith("/api/studio/"):
+                cap = editor.MAX_PROJECT_BYTES
+                if method == "POST" and re.fullmatch(r"/api/studio/projects/[a-f0-9]{32}/assets", path):
+                    cap = editor.MAX_AUDIO_BYTES if req.query_params.get("kind") == "audio" else editor.MAX_VIDEO_BYTES
             if method == "POST" and path.endswith("/logo") and path.startswith(("/api/my-campaigns/", "/api/creators/")):
                 cap = 26 * 1024 * 1024          # a campaign's logo: a picture, a GIF or a short video (MAX_LOGO_MB)
             try:
@@ -510,7 +518,7 @@ _LEGAL_HTML = ""
 @app.get("/app/{rest:path}")
 def app_page(rest: str = ""):
     """Every app address (/app/videos, /app/creators/<id>/setup ...) is the same page; it shows the right view."""
-    return _page("index.html")
+    return _page("studio.html" if rest == "studio" else "index.html")
 
 
 @app.get("/admin")
@@ -520,9 +528,14 @@ def admin_page(request: Request, rest: str = ""):
     return _page("admin.html")
 
 
+def _studio_busy(uid=None) -> bool:
+    from . import editor_tasks
+    return editor.intake_busy(uid) or editor_tasks.busy(uid)
+
+
 def _nothing_running() -> bool:
     """No recording, video, clip or upload in progress: a safe moment to restart for an update."""
-    if live.active():
+    if live.active() or _studio_busy():
         return False
     for j in jobs.all_jobs():
         if j["status"] in ("queued", "running") or any(k.get("status") in ("queued", "rendering") for k in j.get("clips", [])):
@@ -589,7 +602,7 @@ def healthz(request: Request):
     # the job files in another process can't tell: it reads every live recording as already paused.
     if request.client and request.client.host in ("127.0.0.1", "::1") and not request.headers.get("x-forwarded-for"):
         busy = [j for j in jobs.all_jobs() if j["status"] in ("queued", "running")]
-        return {"ok": True, "live": len(live.active()), "videos": len(busy),
+        return {"ok": True, "live": len(live.active()), "videos": len(busy), "studio": _studio_busy(),
                 "clips_waiting": sum(1 for j in jobs.all_jobs() for k in j.get("clips", []) if k.get("status") in ("queued", "rendering"))}
     return {"ok": True}
 
@@ -603,9 +616,10 @@ def brand(name: str):
 
 @app.get("/assets/{name}")
 def asset(name: str):
-    if not re.fullmatch(r"[\w\-]+\.js", name) or not (WEB / name).is_file():
+    if not re.fullmatch(r"[\w\-]+\.(?:js|css)", name) or not (WEB / name).is_file():
         raise HTTPException(404)
-    return FileResponse(WEB / name, media_type="text/javascript", headers={"Cache-Control": "public, max-age=86400, stale-while-revalidate=604800"})
+    return FileResponse(WEB / name, media_type="text/css" if name.endswith(".css") else "text/javascript",
+                        headers={"Cache-Control": "public, max-age=86400, stale-while-revalidate=604800"})
 
 
 @app.get("/favicon.ico")
@@ -2428,6 +2442,8 @@ def storage_pick(request: Request):
 def storage_put(request: Request, body: dict = Body(...)):
     from . import storage
     _admin(request)
+    if not body.get("cancel") and _studio_busy():
+        raise HTTPException(409, "Studio is working. Finish or cancel its tasks and uploads before changing storage.")
     try:
         if body.get("cancel"):
             storage.cancel_change()

@@ -2,7 +2,7 @@
 
 An independently maintained development of [PeakCut](https://github.com/haziqahmedqasmi/PeakCut), maintained by
 Tarun Raj Gaur. This repository starts with a fresh source snapshot; original copyright and third-party licence
-notices are preserved. The application currently retains its PeakCut name and existing functionality.
+notices are preserved. The dashboard and editor use the PeakCutPro name; existing settings and data stay compatible.
 
 Turn long videos and live streams into captioned vertical clips, ready to post. Free and open source: run it on
 your own computer or server, with your own AI key.
@@ -13,6 +13,8 @@ creator's live stream and clip the highlights while the stream is still running.
 
 ## What it does
 
+- **Studio editing.** Upload a video or open an original/finished clip in Studio, trim and split its timeline,
+  change the canvas, add editable speech captions, text and optional music, then export MP4 and SRT.
 - **Clips from any video.** Transcribes the audio, asks an AI which moments would hold a stranger's attention, and
   renders each one with captions in one of three styles.
 - **Live clipping.** Records a stream into a rolling buffer and clips as it happens, using loudness, chat activity
@@ -23,7 +25,30 @@ creator's live stream and clip the highlights while the stream is still running.
 - **No sign-in on your own computer.** It opens straight into the dashboard. On a shared server, switch accounts on
   (`PEAKCUT_ACCOUNTS=1`) for email or Google sign-in and an admin dashboard.
 - **Your own AI.** Gemini, OpenAI, Grok, Groq, OpenRouter, Claude, a local model through Ollama, or anything that
-  speaks the OpenAI chat format. A working AI key is needed: without one, no clips are made.
+  speaks the OpenAI chat format. Automatic highlight selection needs a working AI configuration; manual Studio
+  editing, speech captions and export do not need a chat-model key.
+
+## Studio
+
+Open **Studio** in the sidebar or **Open in Studio** on an existing video/finished clip. A project keeps a copy of
+its imported media, so timeline edits do not change the original video. Projects save automatically; wait for
+the saved indicator before closing the page. A stale-save warning requires reloading the current project.
+
+The first version supports one source video, sequential cuts, one optional music track, text overlays and
+9:16, 16:9 or square output at 720/1080 resolution. Caption word times refer to the source video; overlay times
+refer to the edited output. Text already burned into an imported clip cannot be removed: use its original video
+for clean caption editing. Native browser playback depends on the source codec; an MP4 with H.264/AAC works best.
+
+**Generate captions** uses the installed speech model (English by default; Arabic requires its model in Settings).
+It uses local recognition unless a remote speech server is explicitly configured. **Generate title & description**
+is a separate, optional AI action using your configured provider and may cost money. Suggestions use the spoken
+transcript; review them before posting. Titles and descriptions cannot guarantee views.
+
+Exports run in the background against the saved project revision. You can keep editing while an export renders,
+and reopen the project to see its tasks and downloads. Interrupted tasks require an explicit retry after restart;
+export retry uses its original snapshot, while caption retry uses the current project. Cancel stops FFmpeg work;
+an active native speech piece or provider request may need to return first. This editor is a practical first
+version, with sequential video cuts rather than unrestricted multitrack compositing.
 
 ## Quick start
 

@@ -81,6 +81,12 @@ def project(pid: str):
         return editor.get(pid)
 
 
+@router.get("/projects/{pid}/tasks")
+def project_tasks(pid: str):
+    with _errors():
+        return {"tasks": _tasks().list_tasks(pid)}
+
+
 @router.put("/projects/{pid}")
 async def save(pid: str, request: Request):
     data = await _json(request)
