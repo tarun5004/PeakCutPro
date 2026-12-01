@@ -75,9 +75,13 @@ Rules:
   Serious, informative and emotional moments read better with none. In a podcast, interview or advice video, add one only for a truly
   mind-blowing fact (🤯), never 💀 or 😭. Never add one just to have one. If you add one, choose it only from:
   😭 💀 😂 🤣 💔 🔥 👀 😳 😱 🤯 😤 🥶 🤡 🫡 🙏 💯 👑 🐐 😈 🥹 😬. The hook must be true to what happens in the clip.
-- title: at most 70 characters, for the post.
-- description: one or two sentences.
-- hashtags: 5 tags without the # sign.
+- title: at most 70 characters, one natural, specific sentence about this clip's event or topic. Front-load the
+  useful subject rather than generic suspense such as "You won't believe this". No ALL CAPS or hashtags.
+- description: one or two concise sentences adding useful context to this clip, not repeating the title or listing
+  keywords. Do not invent names, numbers, visual details, a result or outcome that the transcript does not support.
+  If only an attempt or a question is heard, describe that attempt or question rather than claiming success.
+- hashtags: zero to three relevant topic tags without the # sign. Omit uncertain tags. Never add generic discovery
+  bait such as viral, fyp, foryou or trending, and never promise views, ranking or virality.
 - highlight_words: 3 to 6 single words spoken in the clip that carry the punch.
 - Write hook, title, description, hashtags and highlight_words in the language the video is in, when that language
   is written in Latin letters (a Spanish video gets Spanish ones, a French video French ones), with its proper
@@ -149,6 +153,16 @@ def _text(v, limit):
     return re.sub(r"\s{2,}", " ", s).strip()[:limit]
 
 
+def _post_title(value):
+    """A readable post title; the on-video hook has its own formatting rules."""
+    text = re.sub(r"(?<!\w)#[\w]+", "", _text(value, 1000))
+    text = roman.to_roman(re.sub(r"\s+", " ", text).strip())
+    if len(text) > 70:
+        short = text[:70]
+        text = short.rsplit(" ", 1)[0] if " " in short and text[70] != " " else short
+    return text.strip()
+
+
 HOOK_EMOJI = "😭💀😂🤣💔🔥👀😳😱🤯😤🥶🤡🫡🙏💯👑🐐😈🥹😬"
 _ANY_EMOJI = re.compile("[\U0001F000-\U0001FAFF\u2600-\u27BF\uFE0F\u200D]")
 
@@ -185,6 +199,14 @@ def _tidy(c, s, e, game=None):
     cat = str(c.get("category", "other")).lower()
     tags = c.get("hashtags") if isinstance(c.get("hashtags"), list) else []
     tags = [re.sub(r"\W", "", str(h))[:30] for h in tags if isinstance(h, (str, int))]
+    bait = {"viral", "fyp", "foryou", "foryoupage", "trending", "subscribe", "like4like"}
+    unique, seen = [], set()
+    for tag in tags:
+        key = tag.lower()
+        if tag and key not in bait and key not in seen:
+            unique.append(tag)
+            seen.add(key)
+    tags = unique
     # The tags of the game are put on every post, whatever the AI wrote: people search for the game.
     for t in games.tags_of(game):
         t = re.sub(r"\W", "", str(t or ""))[:30]     # a tag with a space in it is not a hashtag
@@ -194,7 +216,7 @@ def _tidy(c, s, e, game=None):
     return {
         "start": s, "end": e, "score": max(0, min(100, int(_num(c.get("score"))))),
         "category": cat if cat in CATEGORIES else "other",
-        "hook": hook_text(c.get("hook")), "title": roman.to_roman(_text(c.get("title"), 100)),
+        "hook": hook_text(c.get("hook")), "title": _post_title(c.get("title")),
         "description": roman.to_roman(_text(c.get("description"), 300)),
         "hashtags": [t for t in tags if t][:8],
         "highlight_words": [roman.to_roman(_text(h, 30)) for h in words][:8],
