@@ -11,7 +11,7 @@ import threading
 import time
 import uuid
 
-from . import config, ctx
+from . import config, ctx, load
 
 MAX_PROJECT_BYTES = 2 * 1024 * 1024
 MAX_VIDEO_BYTES = 1024 * 1024 * 1024
@@ -24,10 +24,102 @@ MEDIA_EXTENSIONS = {"video": {".mp4", ".mov", ".mkv", ".webm", ".m4v", ".avi", "
 _locks = {}
 _guard = threading.Lock()
 _ID = re.compile(r"[a-f0-9]{32}\Z")
+MAX_INTAKES = 4
+_intake_guard = threading.Lock()
+_intakes = {}
 
 
 class Conflict(ValueError):
     """A newer draft was saved. Reload before applying this edit."""
+
+
+class StorageFull(OSError):
+    """There is insufficient free disk or account storage for this intake."""
+
+
+class IntakeBusy(RuntimeError):
+    """Another intake currently owns the available upload/copy slot."""
+
+
+class _Intake:
+    def __init__(self, uid, pid, streamed):
+        self.uid, self.pid, self.streamed = uid, pid, streamed
+        self.budget = self.materialized = 0
+
+    def allocated(self, size):
+        with _intake_guard:
+            self.materialized = size
+
+    def close(self):
+        with _intake_guard:
+            if _intakes.get(self.uid) is self:
+                del _intakes[self.uid]
+
+
+def intake_busy(uid=None):
+    """Active raw streams and source copies, for parent idle/deletion/storage guards."""
+    with _intake_guard:
+        return bool(_intakes) if uid is None else uid in _intakes
+
+
+def _preflight(pid, filename, kind, size):
+    project = _read(pid)
+    if kind not in ("video", "audio"):
+        raise ValueError("Asset kind must be video or audio.")
+    if any(a["kind"] == kind for a in project["assets"]):
+        raise ValueError(f"This project already has its {kind} asset. Create a new project for another source.")
+    filename = _text(filename, 255, "Filename", empty=False).replace("\\", "/").rsplit("/", 1)[-1]
+    if Path(filename).suffix.lower() not in MEDIA_EXTENSIONS[kind]:
+        raise ValueError("Choose a supported video or music file extension.")
+    maximum = MAX_VIDEO_BYTES if kind == "video" else MAX_AUDIO_BYTES
+    if size is not None and (type(size) is not int or not 0 < size <= maximum):
+        raise ValueError(f"The {kind} file is empty or exceeds its {maximum // (1024 * 1024)} MiB limit.")
+    return project, filename, maximum if size is None else size
+
+
+def _storage_check(pid, additional, lease):
+    """Called under _intake_guard; live bytes include any staging already on disk."""
+    reserved = sum(max(0, item.budget - item.materialized) for item in _intakes.values() if item is not lease)
+    free = shutil.disk_usage(_directory(pid)).free
+    if free - reserved - additional < load.MIN_FREE_DISK_GB * 1e9:
+        raise StorageFull("There isn't enough free disk space for this file and the disk safety reserve. Delete older files and try again.")
+    total = 0
+    for root, _dirs, files in os.walk(config.user_dir(ctx.uid())):
+        for name in files:
+            try:
+                total += (Path(root) / name).stat().st_size
+            except FileNotFoundError:
+                pass
+    if total + additional > config.MAX_USER_GB * 1e9:
+        raise StorageFull("There isn't room for this file in your account storage, including its temporary copy. Delete older videos and try again.")
+
+
+def begin_intake(pid, filename, kind, size=None, streamed=False):
+    """Reserve one owner slot and bounded disk bytes before receiving/copying any media.
+
+    Unknown-length streams reserve their kind's maximum. Raw uploads reserve both staging
+    and the final copy; existing job media reserves only the extra copy, never the original.
+    """
+    uid = ctx.uid()
+    lease = _Intake(uid, pid, streamed)
+    with _intake_guard:
+        if uid in _intakes:
+            raise IntakeBusy("Another Studio upload or import is in progress for your account. Wait for it to finish.")
+        if len(_intakes) >= MAX_INTAKES:
+            raise IntakeBusy("Studio has too many uploads or imports in progress. Try again shortly.")
+        _intakes[uid] = lease
+    try:
+        with _lock(pid):
+            _project, name, admitted = _preflight(pid, filename, kind, size)
+            with _intake_guard:
+                budget = admitted * (2 if streamed else 1) + MAX_PROJECT_BYTES
+                _storage_check(pid, budget, lease)
+                lease.filename, lease.kind, lease.input_limit = name, kind, admitted
+                lease.budget = budget
+        return lease
+    except BaseException:
+        lease.close()
+        raise
 
 
 def _root():
@@ -245,7 +337,10 @@ def create(data=None):
     if not isinstance(data, dict) or set(data) - {"name", "job_id", "clip_id"}:
         raise ValueError("A new project accepts name, job_id and clip_id only.")
     name = _text(data.get("name", "Untitled project"), 120, "Project name", empty=False).strip()
-    if data.get("clip_id") and not data.get("job_id"):
+    for key in ("job_id", "clip_id"):
+        if key in data and (not isinstance(data[key], str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", data[key])):
+            raise ValueError(f"A valid {key} is required when importing media.")
+    if "clip_id" in data and "job_id" not in data:
         raise ValueError("Choose a video before choosing its clip.")
     pid = uuid.uuid4().hex
     now = time.time()
@@ -330,23 +425,30 @@ def probe_media(path, kind):
         raise ValueError("This media file could not be read. Check the format and try again.") from None
 
 
-def attach_upload(pid, temp_path, filename, kind):
+def attach_upload(pid, temp_path, filename, kind, lease=None):
     """Copy a trusted server-side temporary file. Never called with a client filesystem path."""
+    source = Path(temp_path)
+    size = source.stat().st_size
+    own_lease = lease is None
+    if own_lease:
+        lease = begin_intake(pid, filename, kind, size)
+    try:
+        return _attach_copy(pid, source, filename, kind, size, lease)
+    finally:
+        if own_lease:
+            lease.close()
+
+
+def _attach_copy(pid, source, filename, kind, size, lease):
     with _lock(pid):
-        project = _read(pid)
-        if kind not in ("video", "audio"):
-            raise ValueError("Asset kind must be video or audio.")
-        if any(a["kind"] == kind for a in project["assets"]):
-            raise ValueError(f"This project already has its {kind} asset. Create a new project for another source.")
-        filename = _text(filename, 255, "Filename", empty=False).replace("\\", "/").rsplit("/", 1)[-1]
+        project, filename, _maximum = _preflight(pid, filename, kind, size)
         suffix = Path(filename).suffix.lower()
-        if suffix not in MEDIA_EXTENSIONS[kind]:
-            raise ValueError("Choose a supported video or music file extension.")
-        source = Path(temp_path)
-        maximum = MAX_VIDEO_BYTES if kind == "video" else MAX_AUDIO_BYTES
-        size = source.stat().st_size
-        if size <= 0 or size > maximum:
-            raise ValueError(f"The {kind} file is empty or exceeds its {maximum // (1024 * 1024)} MiB limit.")
+        with _intake_guard:
+            if (_intakes.get(ctx.uid()) is not lease or lease.pid != pid or lease.kind != kind
+                    or lease.filename != filename or size > lease.input_limit):
+                raise ValueError("This media intake reservation is no longer valid.")
+            # The streamed temporary file (if any) is now included in measured owner/disk use.
+            _storage_check(pid, size + MAX_PROJECT_BYTES, lease)
         aid = uuid.uuid4().hex
         directory = _directory(pid) / "assets"
         directory.mkdir(exist_ok=True)
@@ -357,9 +459,13 @@ def attach_upload(pid, temp_path, filename, kind):
                 total = 0
                 while chunk := original.read(1024 * 1024):
                     total += len(chunk)
-                    if total > maximum:
-                        raise ValueError("This media file exceeds the upload limit.")
+                    if total > size:
+                        raise ValueError("This media file changed while being imported. Try again.")
                     copied.write(chunk)
+                    copied.flush()
+                    lease.allocated((size if lease.streamed else 0) + total)
+            if total != size:
+                raise ValueError("This media file changed while being imported. Try again.")
             info = probe_media(target, kind)
             asset = {"id": aid, "kind": kind, "name": filename, "filename": target.name, **info}
             project["assets"].append(asset)

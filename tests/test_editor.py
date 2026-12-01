@@ -7,6 +7,7 @@ from pathlib import Path
 import sys
 import tempfile
 import threading
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -25,6 +26,7 @@ class StudioCase(unittest.TestCase):
         self.addCleanup(self.folder.cleanup)
         self.addCleanup(patch.stopall)
         patch.object(config, "USERS_DIR", Path(self.folder.name) / "users").start()
+        patch.object(self.editor.shutil, "disk_usage", return_value=SimpleNamespace(free=10 ** 12)).start()
         self.context = ctx.as_user("owner_123")
         self.context.__enter__()
         self.addCleanup(self.context.__exit__, None, None, None)
@@ -39,6 +41,77 @@ class StudioCase(unittest.TestCase):
 
 
 class Projects(StudioCase):
+    def test_explicit_falsy_import_ids_are_rejected(self):
+        for key in ("job_id", "clip_id"):
+            for value in (None, False, 0, "", [], {}):
+                with self.subTest(key=key, value=value), self.assertRaises(ValueError):
+                    self.editor.create({key: value})
+        self.assertEqual(self.editor.list_projects(), [])
+
+    def test_copy_admission_rejects_low_disk_and_quota_without_touching_source(self):
+        p = self.editor.create()
+        source = Path(self.folder.name) / "original.mp4"
+        source.write_bytes(b"keep original")
+        for protection in (patch.object(self.editor.shutil, "disk_usage", return_value=SimpleNamespace(free=0)),
+                           patch.object(config, "MAX_USER_GB", 1e-9)):
+            with self.subTest(protection=protection), protection, patch.object(self.editor, "probe_media",
+                    return_value={"duration": 3, "width": 64, "height": 64, "has_audio": False}):
+                with self.assertRaises(OSError):
+                    self.editor.attach_upload(p["id"], source, "original.mp4", "video")
+            self.assertEqual(source.read_bytes(), b"keep original")
+            self.assertEqual(self.editor.get(p["id"]), p)
+            self.assertEqual(list(self.editor.project_dir(p["id"]).rglob("*.mp4")), [])
+
+    def test_global_intake_reservations_cannot_spend_the_same_disk_bytes(self):
+        from studio import load
+        first = self.editor.create()
+        with ctx.as_user("other_123"):
+            second = self.editor.create()
+        budget = 2 * 10 + self.editor.MAX_PROJECT_BYTES
+        free = int(load.MIN_FREE_DISK_GB * 1e9) + 2 * budget - 1
+        with patch.object(self.editor.shutil, "disk_usage", return_value=SimpleNamespace(free=free)):
+            lease = self.editor.begin_intake(first["id"], "one.mp4", "video", 10, True)
+            try:
+                self.assertTrue(self.editor.intake_busy("owner_123"))
+                with ctx.as_user("other_123"), self.assertRaises(self.editor.StorageFull):
+                    self.editor.begin_intake(second["id"], "two.mp4", "video", 10, True)
+                self.assertFalse(self.editor.intake_busy("other_123"))
+            finally:
+                lease.close()
+        self.assertFalse(self.editor.intake_busy())
+
+    def test_global_intake_slots_are_bounded_and_release_after_failure(self):
+        leases = []
+        try:
+            with patch.object(self.editor, "MAX_INTAKES", 2):
+                for uid in ("owner_123", "other_123"):
+                    with ctx.as_user(uid):
+                        p = self.editor.create()
+                        leases.append(self.editor.begin_intake(p["id"], "one.mp4", "video", 10))
+                with ctx.as_user("third_123"):
+                    p = self.editor.create()
+                    with self.assertRaises(self.editor.IntakeBusy):
+                        self.editor.begin_intake(p["id"], "one.mp4", "video", 10)
+                self.assertFalse(self.editor.intake_busy("third_123"))
+        finally:
+            for lease in leases:
+                lease.close()
+        self.assertFalse(self.editor.intake_busy())
+
+    def test_owned_job_copy_obeys_quota_and_preserves_existing_private_assets(self):
+        from studio import jobs
+        existing, source = self.video()
+        target = self.editor.create()
+        job = {"id": "job123", "user": "owner_123", "dir": self.folder.name,
+               "source_path": str(source), "source": {}, "clips": []}
+        with patch.object(jobs, "_jobs", {"job123": job}), patch.object(config, "MAX_USER_GB", 1e-9):
+            with self.assertRaises(self.editor.StorageFull):
+                self.editor.import_job(target["id"], "job123")
+        self.assertEqual(source.read_bytes(), b"original source")
+        self.assertEqual(self.editor.get(target["id"]), target)
+        self.assertEqual(self.editor.get(existing["id"]), existing)
+        self.assertEqual(self.editor.asset_path(existing["id"], existing["assets"][0]["id"]).read_bytes(), b"original source")
+
     def test_empty_project_persists_and_owner_is_private(self):
         p = self.editor.create({"name": " Draft "})
         self.assertEqual((p["name"], p["revision"], p["assets"], p["segments"]), ("Draft", 0, [], []))
@@ -247,6 +320,142 @@ class API(StudioCase):
         app.include_router(api.router)
         self.client = TestClient(app)
         self.addCleanup(self.client.close)
+
+    def upload_without_consuming_body(self, pid, filename, kind="video", expected=400, size=3):
+        """Call the real route with an ASGI receive probe, so early rejection is observable."""
+        import asyncio
+        from fastapi import HTTPException
+        from starlette.requests import Request
+        api = importlib.import_module("studio.editor_api")
+        reads = []
+        async def receive():
+            reads.append(True)
+            return {"type": "http.request", "body": b"x" * size, "more_body": False}
+        request = Request({"type": "http", "method": "POST", "path": "/", "headers":
+                           [(b"content-length", str(size).encode())]}, receive)
+        with patch.object(self.editor, "probe_media", return_value={"duration": 4, "width": 64,
+                                                                    "height": 64, "has_audio": False}):
+            try:
+                asyncio.run(api.upload(pid, request, kind=kind, filename=filename))
+            except HTTPException as error:
+                self.assertEqual(error.status_code, expected)
+            else:
+                self.fail("Upload should be rejected before receiving its body")
+        self.assertEqual(reads, [], "Rejected intake must not consume upload bytes")
+
+    def test_duplicate_and_invalid_extension_rejected_before_body(self):
+        p, _ = self.video()
+        original = self.editor.asset_path(p["id"], p["assets"][0]["id"]).read_bytes()
+        self.upload_without_consuming_body(p["id"], "duplicate.mp4")
+        empty = self.editor.create()
+        self.upload_without_consuming_body(empty["id"], "unsafe.html")
+        self.assertEqual(self.editor.asset_path(p["id"], p["assets"][0]["id"]).read_bytes(), original)
+        self.assertEqual(self.editor.get(p["id"]), p)
+
+    def test_low_disk_and_owner_quota_rejected_before_body(self):
+        p, _ = self.video()
+        with patch.object(self.editor.shutil, "disk_usage", return_value=SimpleNamespace(free=0)):
+            self.upload_without_consuming_body(p["id"], "music.mp3", kind="audio", expected=507)
+        with patch.object(config, "MAX_USER_GB", 1e-9):
+            self.upload_without_consuming_body(p["id"], "music.mp3", kind="audio", expected=507)
+        self.assertEqual(self.editor.get(p["id"]), p)
+        self.assertEqual(self.editor.asset_path(p["id"], p["assets"][0]["id"]).read_bytes(), b"original source")
+
+    def test_disk_admission_reserves_staging_and_destination_copy(self):
+        from studio import load
+        p = self.editor.create()
+        # Enough for one 10-byte copy and atomic JSON, insufficient for two copies.
+        free = int(load.MIN_FREE_DISK_GB * 1e9) + self.editor.MAX_PROJECT_BYTES + 15
+        with patch.object(self.editor.shutil, "disk_usage", return_value=SimpleNamespace(free=free)):
+            self.upload_without_consuming_body(p["id"], "video.mp4", expected=507, size=10)
+
+    def test_final_copy_rechecks_disk_after_streaming(self):
+        p = self.editor.create()
+        with patch.object(self.editor.shutil, "disk_usage", side_effect=[SimpleNamespace(free=10 ** 12),
+                                                                         SimpleNamespace(free=0)]), \
+             patch.object(self.editor, "probe_media", return_value={"duration": 3, "width": 64,
+                                                                   "height": 64, "has_audio": False}):
+            response = self.client.post(f"/api/studio/projects/{p['id']}/assets?kind=video&filename=a.mp4", content=b"bad")
+        self.assertEqual(response.status_code, 507, response.text)
+        self.assertEqual(self.editor.get(p["id"]), p)
+        self.assertEqual(list(self.editor.project_dir(p["id"]).rglob("*.part")), [])
+        self.assertEqual(list(self.editor.project_dir(p["id"]).rglob("*.mp4")), [])
+        self.assertFalse(self.editor.intake_busy())
+
+    def test_concurrent_same_owner_intake_is_rejected(self):
+        first, second = self.editor.create(), self.editor.create()
+        active, release = threading.Event(), threading.Event()
+        result = []
+        calls = []
+        def probe(path, kind):
+            calls.append(path)
+            if len(calls) == 1:
+                active.set()
+                if not release.wait(10):
+                    raise RuntimeError("Test timed out")
+            return {"duration": 3, "width": 64, "height": 64, "has_audio": False}
+        def upload_first():
+            result.append(self.client.post(f"/api/studio/projects/{first['id']}/assets?kind=video&filename=a.mp4", content=b"one"))
+        with patch.object(self.editor, "probe_media", side_effect=probe):
+            worker = threading.Thread(target=upload_first)
+            worker.start()
+            try:
+                self.assertTrue(active.wait(5), "First upload did not reach probe")
+                self.assertTrue(self.editor.intake_busy("owner_123"))
+                response = self.client.post(f"/api/studio/projects/{second['id']}/assets?kind=video&filename=b.mp4", content=b"two")
+                self.assertEqual(response.status_code, 429, response.text)
+                self.assertEqual(self.editor.get(second["id"]), second)
+            finally:
+                release.set()
+                worker.join(10)
+        self.assertEqual(result[0].status_code, 200)
+        # The lease is released on success; a later intake is accepted.
+        with patch.object(self.editor, "probe_media", return_value={"duration": 3, "width": 64,
+                                                                    "height": 64, "has_audio": False}):
+            response = self.client.post(f"/api/studio/projects/{second['id']}/assets?kind=video&filename=b.mp4", content=b"two")
+        self.assertEqual(response.status_code, 200, response.text)
+
+    def test_slow_upload_disk_write_keeps_event_loop_responsive(self):
+        import asyncio
+        from starlette.requests import Request
+        api = importlib.import_module("studio.editor_api")
+        p = self.editor.create()
+        entered, release = threading.Event(), threading.Event()
+        real_write = api._write_chunk
+        def slow_write(stream, chunk):
+            entered.set()
+            if not release.wait(5):
+                raise AssertionError("Disk write blocked the event loop")
+            real_write(stream, chunk)
+        async def receive():
+            return {"type": "http.request", "body": b"one", "more_body": False}
+        async def run():
+            async def heartbeat():
+                while not entered.is_set():
+                    await asyncio.sleep(.001)
+                release.set()
+            request = Request({"type": "http", "method": "POST", "path": "/", "headers":
+                               [(b"content-length", b"3")]}, receive)
+            result, _ = await asyncio.wait_for(asyncio.gather(
+                api.upload(p["id"], request, filename="a.mp4"), heartbeat()), timeout=10)
+            return result
+        try:
+            with patch.object(api, "_write_chunk", side_effect=slow_write), patch.object(self.editor, "probe_media",
+                    return_value={"duration": 3, "width": 64, "height": 64, "has_audio": False}):
+                saved = asyncio.run(run())
+        finally:
+            release.set()
+        self.assertEqual(self.editor.asset_path(p["id"], saved["assets"][0]["id"]).read_bytes(), b"one")
+        self.assertFalse(self.editor.intake_busy())
+
+    def test_understated_content_length_cannot_exceed_reserved_space(self):
+        p = self.editor.create()
+        response = self.client.post(f"/api/studio/projects/{p['id']}/assets?kind=video&filename=a.mp4",
+                                    content=b"more than one byte", headers={"content-length": "1"})
+        self.assertEqual(response.status_code, 400, response.text)
+        self.assertEqual(self.editor.get(p["id"]), p)
+        self.assertFalse(self.editor.intake_busy())
+        self.assertEqual(list(self.editor.project_dir(p["id"]).rglob("*.part")), [])
 
     def test_raw_upload_range_ownership_and_stale_save(self):
         p = self.client.post("/api/studio/projects", json={"name": "API"}).json()

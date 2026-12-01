@@ -21,6 +21,10 @@ def _errors():
         yield
     except editor.Conflict as error:
         raise HTTPException(409, str(error)) from None
+    except editor.StorageFull as error:
+        raise HTTPException(507, str(error)) from None
+    except editor.IntakeBusy as error:
+        raise HTTPException(429, str(error)) from None
     except (FileNotFoundError, KeyError):
         raise HTTPException(404, "This Studio item was not found.") from None
     except ValueError as error:
@@ -50,6 +54,12 @@ def _tasks():
     # Importing the router must not start workers, load ASR, or require AI settings.
     from . import editor_tasks
     return editor_tasks
+
+
+def _write_chunk(stream, chunk):
+    stream.write(chunk)
+    # Only release reserved bytes once buffered data is visible to disk usage checks.
+    stream.flush()
 
 
 @router.get("/projects")
@@ -87,6 +97,7 @@ async def upload(pid: str, request: Request, kind: str = "video", filename: str 
         if not filename or len(filename) > 255 or "\x00" in filename:
             raise ValueError("A media filename of at most 255 characters is required.")
         maximum = editor.MAX_VIDEO_BYTES if kind == "video" else editor.MAX_AUDIO_BYTES
+        length = None
         if request.headers.get("content-length"):
             try:
                 length = int(request.headers["content-length"])
@@ -96,6 +107,7 @@ async def upload(pid: str, request: Request, kind: str = "video", filename: str 
                 raise HTTPException(400, "Invalid upload length.")
             if length > maximum:
                 raise HTTPException(413, "This file exceeds the Studio upload limit.")
+        lease = await run_in_threadpool(editor.begin_intake, pid, filename, kind, length, True)
         temporary = None
         try:
             with tempfile.NamedTemporaryFile(prefix="upload-", suffix=".part", dir=directory, delete=False) as stream:
@@ -105,11 +117,19 @@ async def upload(pid: str, request: Request, kind: str = "video", filename: str 
                     total += len(chunk)
                     if total > maximum:
                         raise HTTPException(413, "This file exceeds the Studio upload limit.")
-                    stream.write(chunk)
-            return await run_in_threadpool(editor.attach_upload, pid, temporary, filename, kind)
+                    if length is not None and total > length:
+                        raise HTTPException(400, "Upload length does not match its declared size.")
+                    await run_in_threadpool(_write_chunk, stream, chunk)
+                    lease.allocated(total)
+            if length is not None and total != length:
+                raise HTTPException(400, "Upload length does not match its declared size.")
+            return await run_in_threadpool(editor.attach_upload, pid, temporary, filename, kind, lease)
         finally:
-            if temporary is not None:
-                temporary.unlink(missing_ok=True)
+            try:
+                if temporary is not None:
+                    await run_in_threadpool(temporary.unlink, missing_ok=True)
+            finally:
+                lease.close()
 
 
 @router.get("/projects/{pid}/assets/{aid}")
