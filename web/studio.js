@@ -53,9 +53,12 @@ if (typeof document !== 'undefined') (() => {
   const {clone, editable, duration, locate, mappedWords, groups, cropRect} = StudioCore;
   const $ = id => document.getElementById(id), base = '/api/studio';
   const video = $('source-video'), audio = $('music-audio'), canvas = $('preview'), context = canvas.getContext('2d');
-  const state = {project: null, projects: [], selected: null, epoch: 0, edit: 0, saved: 0, saving: null, timer: null, blocked: false, busy: false, tasks: [], taskEpoch: 0, applied: new Set(), taskActions: new Set(), undo: [], redo: [], page: 0, time: 0, playing: false, previewIndex: -1, started: 0, startedAt: 0, mapped: [], groups: [], metadata: null};
+  const state = {project: null, projects: [], selected: null, epoch: 0, edit: 0, saved: 0, saving: null, timer: null, blocked: false, busy: false, loadingProject: false, tasks: [], taskEpoch: 0, applied: new Set(), taskActions: new Set(), undo: [], redo: [], page: 0, time: 0, playing: false, previewIndex: -1, started: 0, startedAt: 0, mapped: [], groups: [], metadata: null};
   let pollTimer, audioContext, videoGain, musicGain;
-  const pendingInputs = new Set();
+  // Values live independently of DOM nodes: paging or reconciliation may replace a row.
+  const pendingInputs = new Map();
+  const pendingKey = node => node.id || node.getAttribute('data-draft-key') || node.getAttribute('aria-label');
+  function trackPending(node) { pendingInputs.set(pendingKey(node), {field:node.id || node.getAttribute('aria-label') || 'Editing field', value:node.type === 'checkbox' ? node.checked : node.value}); }
   const uid = prefix => prefix + '_' + (globalThis.crypto?.randomUUID?.() || Math.random().toString(36).slice(2)).replaceAll('-', '');
   const fmt = seconds => { const ms = Math.round(Math.max(0, seconds) * 1000); return String(Math.floor(ms / 60000)).padStart(2, '0') + ':' + String(Math.floor(ms / 1000) % 60).padStart(2, '0') + '.' + String(ms % 1000).padStart(3, '0'); };
   const active = task => ['queued', 'running'].includes(task.status);
@@ -101,6 +104,7 @@ if (typeof document !== 'undefined') (() => {
     $('save-state').textContent = state.busy ? 'Working…' : state.blocked ? 'Save paused · revision conflict' : state.saving ? 'Saving…' : pendingInputs.size ? 'Finish editing the current field' : dirty() ? 'Unsaved changes' : p ? `Saved · revision ${p.revision}` : 'Open or create a project';
     $('save-state').style.color = dirty() || pendingInputs.size || state.blocked ? '#f1d69e' : '';
     document.querySelectorAll('.project-card').forEach(node => node.disabled = state.busy || !!state.saving);
+    $('timeline').querySelectorAll('button').forEach(node => node.disabled = locked || !!pendingInputs.size);
     document.querySelectorAll('.task[data-task]').forEach(card => {
       const task = state.tasks.find(item => item.id === card.dataset.task);
       card.querySelectorAll('button').forEach(node => node.disabled = state.taskActions.has(card.dataset.task) || state.busy || (state.blocked && !active(task)));
@@ -136,8 +140,8 @@ if (typeof document !== 'undefined') (() => {
   function change(apply, options = {}) {
     if (!state.project || state.busy || state.blocked) return;
     const before = editable(state.project), next = {...state.project, ...clone(before)};
-    try { apply(next); validate(next); } catch (error) { if (options.inputNode) { pendingInputs.add(options.inputNode); updateControls(); } else render(); throw error; }
-    if (options.inputNode) pendingInputs.delete(options.inputNode);
+    try { apply(next); validate(next); } catch (error) { if (options.inputNode) { trackPending(options.inputNode); updateControls(); } else render(); throw error; }
+    if (options.inputNode) pendingInputs.delete(pendingKey(options.inputNode));
     if (JSON.stringify(before) === JSON.stringify(editable(next))) { updateControls(); return; }
     pause(); state.undo.push(before); if (state.undo.length > 20) state.undo.shift(); state.redo = [];
     state.project = next; state.edit++; state.metadata = options.keepMetadata ? state.metadata : null;
@@ -176,13 +180,20 @@ if (typeof document !== 'undefined') (() => {
   }
   async function beforeSwitch() { if (state.busy) throw new Error('Wait for the current upload/import to finish.'); await save(); }
   async function loadProjects() { const list = await api(`${base}/projects`); state.projects = list.projects; renderProjects(); }
+  function stopProjectPolling() { clearTimeout(pollTimer); pollTimer = null; state.taskEpoch++; }
+  function beginProjectTransition() { stopProjectPolling(); state.loadingProject = true; }
+  function currentTaskScope(scope) { return !state.loadingProject && scope.epoch === state.epoch && scope.sequence === state.taskEpoch && scope.id === state.project?.id; }
+  function finishProjectTransition() {
+    if (state.loadingProject) { state.loadingProject = false; if (state.project) run(() => pollTasks()); }
+  }
   async function openProject(id, reload = false) {
     if (!reload) await beforeSwitch();
-    const epoch = ++state.epoch; clearTimeout(state.timer); pause(); state.busy = true; updateControls();
+    const epoch = ++state.epoch; beginProjectTransition(); clearTimeout(state.timer); pause(); state.busy = true; updateControls();
     try { const project = await api(`${base}/projects/${encodeURIComponent(id)}`); if (epoch !== state.epoch) return; adopt(project); }
-    finally { if (epoch === state.epoch) { state.busy = false; updateControls(); } }
+    finally { if (epoch === state.epoch) { state.busy = false; finishProjectTransition(); updateControls(); } }
   }
   function adopt(project) {
+    stopProjectPolling(); state.loadingProject = false;
     pendingInputs.clear();
     state.project = project; state.edit = state.saved = 0; state.blocked = false; state.undo = []; state.redo = []; state.tasks = []; state.metadata = null; state.applied = new Set(); state.page = 0; state.time = 0;
     state.selected = project.segments[0]?.id || null; $('stale-banner').hidden = true; $('codec-error').hidden = true;
@@ -192,19 +203,19 @@ if (typeof document !== 'undefined') (() => {
     render(); seek(0); run(() => pollTasks(true));
   }
   async function createProject(importData) {
-    await beforeSwitch(); state.busy = true; updateControls();
+    await beforeSwitch(); beginProjectTransition(); state.busy = true; updateControls();
     try {
       const project = await api(`${base}/projects`, {name: importData ? 'Imported edit' : 'Untitled project', ...importData}, 'POST');
       ++state.epoch; adopt(project);
       notify(importData?.clip_id ? 'Imported rendered clip: burned-in text is part of its pixels and cannot be removed. Use the original video for clean captions.' : 'Project ready. Add your media and start editing.', importData?.clip_id ? '' : 'success');
-    } finally { state.busy = false; updateControls(); }
+    } finally { state.busy = false; finishProjectTransition(); updateControls(); }
   }
   function uploadFile(file, kind) {
     if (!file) return;
     return run(async () => {
       if (file.size > (kind === 'video' ? 1024 : 100) * 1024 * 1024) throw new Error(kind === 'video' ? 'Video exceeds the 1 GiB limit.' : 'Music exceeds the 100 MiB limit.');
       await beforeSwitch(); if (!state.project) throw new Error('Create a project first.');
-      state.busy = true; pause(); updateControls(); $('upload-progress').hidden = false; $('upload-progress').value = 0; $('upload-status').textContent = 'Uploading…';
+      beginProjectTransition(); state.busy = true; pause(); updateControls(); $('upload-progress').hidden = false; $('upload-progress').value = 0; $('upload-status').textContent = 'Uploading…';
       const epoch = state.epoch;
       try {
         const result = await new Promise((resolve, reject) => {
@@ -215,7 +226,7 @@ if (typeof document !== 'undefined') (() => {
         });
         if (epoch !== state.epoch) return;
         ++state.epoch; adopt(result); $('upload-status').textContent = 'Media ready'; notify(kind === 'video' && !source().has_audio ? 'Silent video detected. Editing and export work; speech recognition requires audio.' : 'Upload complete. Your source is saved.', 'success');
-      } finally { state.busy = false; $('upload-progress').hidden = true; if ($('upload-status').textContent !== 'Media ready') $('upload-status').textContent = 'Upload did not complete. Check the message above.'; $('video-upload').value = ''; $('music-upload').value = ''; updateControls(); }
+      } finally { state.busy = false; finishProjectTransition(); $('upload-progress').hidden = true; if ($('upload-status').textContent !== 'Media ready') $('upload-status').textContent = 'Upload did not complete. Check the message above.'; $('video-upload').value = ''; $('music-upload').value = ''; updateControls(); }
     });
   }
   function renderProjects() {
@@ -226,7 +237,7 @@ if (typeof document !== 'undefined') (() => {
       node.dataset.project = project.id; node.append(element('strong', project.name), element('small', new Date(project.updated * 1000).toLocaleDateString() + ' · rev ' + project.revision)); node.disabled = state.busy || !!state.saving; list.append(node);
     }
   }
-  function setValue(id, value) { const node = $(id); if (node.type === 'checkbox') node.checked = !!value; else node.value = value ?? ''; }
+  function setValue(id, value) { const node = $(id), raw = pendingInputs.get(id); value = raw ? raw.value : value; if (node.type === 'checkbox') node.checked = !!value; else node.value = value ?? ''; }
   function render() {
     renderProjects(); const p = state.project; if (!p) { updateControls(); return; }
     try { state.mapped = mappedWords(p); } catch (error) { state.mapped = []; notify(error.message, 'error'); } state.groups = groups(state.mapped);
@@ -249,7 +260,7 @@ if (typeof document !== 'undefined') (() => {
     const assets = $('asset-list'); assets.replaceChildren();
     for (const asset of p.assets) { const node = element('div', undefined, 'asset'); node.append(element('strong', (asset.kind === 'video' ? '▧ ' : '♫ ') + asset.name), element('small', `${fmt(asset.duration)}${asset.width ? ` · ${asset.width} × ${asset.height}` : ''}${asset.kind === 'video' && !asset.has_audio ? ' · silent' : ''}`)); assets.append(node); }
     const timeline = $('timeline'); timeline.replaceChildren(); let offset = 0; const total = duration(p.segments);
-    for (const segment of p.segments) { const start = offset, length = segment.out - segment.in; const node = button('', () => { state.selected = segment.id; seek(start); render(); }, 'segment' + (segment.id === state.selected ? ' selected' : '')); node.dataset.segment = segment.id; node.style.flexBasis = (total ? length / total * 100 : 0) + '%'; node.append(element('span', `Segment ${p.segments.indexOf(segment) + 1}`), element('small', `${fmt(segment.in)} → ${fmt(segment.out)}`)); node.setAttribute('aria-pressed', String(segment.id === state.selected)); node.disabled = state.busy; timeline.append(node); offset += length; }
+    for (const segment of p.segments) { const start = offset, length = segment.out - segment.in; const node = button('', () => { if (state.busy || state.blocked || pendingInputs.size) return; state.selected = segment.id; seek(start); render(); }, 'segment' + (segment.id === state.selected ? ' selected' : '')); node.dataset.segment = segment.id; node.style.flexBasis = (total ? length / total * 100 : 0) + '%'; node.append(element('span', `Segment ${p.segments.indexOf(segment) + 1}`), element('small', `${fmt(segment.in)} → ${fmt(segment.out)}`)); node.setAttribute('aria-pressed', String(segment.id === state.selected)); timeline.append(node); offset += length; }
     if (!p.segments.length) timeline.append(element('p', 'No segments. Add the full source to begin.', 'muted'));
     $('playhead').max = total; $('playhead').value = Math.min(state.time, total);
     const short = p.canvas.resolution, long = Math.round(short * 16 / 9 / 2) * 2; const [w, h] = p.canvas.aspect === '9:16' ? [short, long] : p.canvas.aspect === '16:9' ? [long, short] : [short, short];
@@ -258,6 +269,7 @@ if (typeof document !== 'undefined') (() => {
   }
   function inputControl(value, type, label, onChange, options = {}) {
     const input = document.createElement('input'); input.type = type; input.value = value; input.setAttribute('aria-label', label); for (const [key, val] of Object.entries(options)) input.setAttribute(key, val);
+    const raw = pendingInputs.get(pendingKey(input)); if (raw) input.value = raw.value;
     input.addEventListener('change', () => run(() => onChange(input.value))); return input;
   }
   function renderWords() {
@@ -265,7 +277,7 @@ if (typeof document !== 'undefined') (() => {
     const editor = $('word-editor'); editor.replaceChildren(); const header = element('div', undefined, 'word-head'); for (const text of ['Word', 'Start (s)', 'End (s)', '']) header.append(element('span', text)); editor.append(header);
     words.slice(state.page * 30, state.page * 30 + 30).forEach((word, index) => {
       const number = state.page * 30 + index + 1, row = element('div', undefined, 'word-row'); row.dataset.word = word.id;
-      for (const [key, label] of [['w', 'Word'], ['s', 'Source start seconds'], ['e', 'Source end seconds']]) row.append(inputControl(word[key], key === 'w' ? 'text' : 'number', `${label} ${number}`, value => change(p => { p.captions.words.find(item => item.id === word.id)[key] = key === 'w' ? value : numeric(value, 0, source().duration, label); }), key === 'w' ? {maxlength:500} : {min:0, step:.001}));
+      for (const [key, label] of [['w', 'Word'], ['s', 'Source start seconds'], ['e', 'Source end seconds']]) row.append(inputControl(word[key], key === 'w' ? 'text' : 'number', `${label} ${number}`, value => change(p => { p.captions.words.find(item => item.id === word.id)[key] = key === 'w' ? value : numeric(value, 0, source().duration, label); }), {'data-draft-key':`word:${word.id}:${key}`, ...(key === 'w' ? {maxlength:500} : {min:0, step:.001})}));
       const remove = button('×', () => change(p => { p.captions.words = p.captions.words.filter(item => item.id !== word.id); }), 'small'); remove.setAttribute('aria-label', 'Remove word ' + number); row.append(remove); editor.append(row);
     });
     if (!words.length) editor.append(element('p', 'No words yet. Generate captions from speech, or add a word.', 'muted'));
@@ -275,10 +287,10 @@ if (typeof document !== 'undefined') (() => {
     const editor = $('overlay-editor'); editor.replaceChildren(); $('overlay-count').textContent = state.project.overlays.length + ' / 50';
     for (const overlay of state.project.overlays) {
       const card = element('div', undefined, 'overlay-card'); card.dataset.overlay = overlay.id;
-      const textLabel = element('label', 'Text'); textLabel.append(inputControl(overlay.text, 'text', 'Overlay text', value => change(p => { p.overlays.find(item => item.id === overlay.id).text = value; }), {maxlength:2000})); card.append(textLabel);
+      const textLabel = element('label', 'Text'); textLabel.append(inputControl(overlay.text, 'text', 'Overlay text', value => change(p => { p.overlays.find(item => item.id === overlay.id).text = value; }), {maxlength:2000,'data-draft-key':`overlay:${overlay.id}:text`})); card.append(textLabel);
       const fields = element('div', undefined, 'fields two');
       for (const [key, title, min, max] of [['start','Output start (s)',0,duration(state.project.segments)],['end','Output end (s)',0,duration(state.project.segments)],['x','X (0–1)',0,1],['y','Y (0–1)',0,1],['size','Size (pixels)',12,200],['color','Color',0,0]]) {
-        const label = element('label', title); label.append(inputControl(overlay[key], key === 'color' ? 'color' : 'number', title, value => change(p => { p.overlays.find(item => item.id === overlay.id)[key] = key === 'color' ? value : numeric(value, min, max, title); }), key === 'color' ? {} : {min,max,step:.01})); fields.append(label);
+        const label = element('label', title); label.append(inputControl(overlay[key], key === 'color' ? 'color' : 'number', title, value => change(p => { p.overlays.find(item => item.id === overlay.id)[key] = key === 'color' ? value : numeric(value, min, max, title); }), {'data-draft-key':`overlay:${overlay.id}:${key}`, ...(key === 'color' ? {} : {min,max,step:.01})})); fields.append(label);
       }
       card.append(fields, button('Remove overlay', () => change(p => { p.overlays = p.overlays.filter(item => item.id !== overlay.id); }))); editor.append(card);
     }
@@ -377,12 +389,13 @@ if (typeof document !== 'undefined') (() => {
     }
     updateControls();
   }
-  async function processCompleted(task, initial) {
-    if (task.status !== 'succeeded' || state.applied.has(task.id)) return;
+  async function processCompleted(task, initial, scope) {
+    if (!currentTaskScope(scope) || task.project_id !== scope.id || task.status !== 'succeeded' || state.applied.has(task.id)) return;
     if (task.kind === 'captions' && task.result?.project_revision > state.project.revision) {
       if (dirty() || pendingInputs.size || state.saving) { conflict('Generated captions are saved on the server. Your local changes remain here. Download your draft, then reload to review captions.'); return; }
-      const epoch = state.epoch, edit = state.edit, id = state.project.id, project = await api(`${base}/projects/${id}`);
-      if (epoch !== state.epoch) return;
+      const edit = state.edit, project = await api(`${base}/projects/${scope.id}`);
+      if (!currentTaskScope(scope)) return;
+      if (project.id !== scope.id) throw new Error('Caption refresh returned another project. Reload the current project before continuing.');
       if (edit !== state.edit || dirty() || pendingInputs.size || state.saving) { conflict('Captions finished while you were editing. Your draft was preserved; reload to review server captions.'); return; }
       state.project = project; render(); notify(`Captions ready: ${task.result.word_count} words. Review source times and spelling before exporting.`, 'success');
     }
@@ -390,14 +403,14 @@ if (typeof document !== 'undefined') (() => {
     state.applied.add(task.id);
   }
   async function pollTasks(initial = false) {
-    clearTimeout(pollTimer); if (!state.project) return;
-    const epoch = state.epoch, sequence = ++state.taskEpoch, id = state.project.id;
+    clearTimeout(pollTimer); if (!state.project || state.loadingProject) return;
+    const scope = {epoch:state.epoch, sequence:++state.taskEpoch, id:state.project.id};
     try {
-      const result = await api(`${base}/projects/${id}/tasks`); if (epoch !== state.epoch || sequence !== state.taskEpoch) return;
+      const result = await api(`${base}/projects/${scope.id}/tasks`); if (!currentTaskScope(scope)) return;
       state.tasks = result.tasks; renderTasks();
-      for (const task of result.tasks) { if (epoch !== state.epoch || sequence !== state.taskEpoch) return; await processCompleted(task, initial); }
-    } catch (error) { if (epoch === state.epoch) notify('Task status unavailable: ' + error.message + ' Checking again shortly.', 'error'); }
-    finally { if (epoch === state.epoch && sequence === state.taskEpoch) pollTimer = setTimeout(() => run(() => pollTasks()), state.tasks.some(active) ? 1100 : 5000); }
+      for (const task of result.tasks) { if (!currentTaskScope(scope)) return; await processCompleted(task, initial, scope); }
+    } catch (error) { if (currentTaskScope(scope)) notify('Task status unavailable: ' + error.message + ' Checking again shortly.', 'error'); }
+    finally { if (currentTaskScope(scope)) pollTimer = setTimeout(() => run(() => pollTasks()), state.tasks.some(active) ? 1100 : 5000); }
   }
   async function submitTask(kind) {
     await save(); if (state.blocked || state.busy) throw new Error('Finish the pending project action first.');
@@ -452,15 +465,15 @@ if (typeof document !== 'undefined') (() => {
   on('reload-project', async () => { if ((dirty() || state.blocked) && !confirm('Reload server version and discard this local draft? Download your draft first if you need to keep it.')) return; if (state.saving) await state.saving.catch(() => {}); await openProject(state.project.id, true); notify('Server version loaded.'); });
   on('download-draft', () => {
     if (!state.project) return;
-    const backup = {editable_draft:editable(state.project), revision:state.project.revision, uncommitted_inputs:[...pendingInputs].filter(node => node.isConnected).map(node => ({field:node.id || node.getAttribute('aria-label') || 'Editing field', value:node.type === 'checkbox' ? node.checked : node.value}))};
+    const backup = {editable_draft:editable(state.project), revision:state.project.revision, uncommitted_inputs:[...pendingInputs.values()]};
     const url = URL.createObjectURL(new Blob([JSON.stringify(backup,null,2)],{type:'application/json'})), link = element('a'); link.href = url; link.download = `peakcutpro-draft-${state.project.id}.json`; link.click(); setTimeout(() => URL.revokeObjectURL(url),1000);
   });
   for (const key of ['title','description']) on('copy-' + key, async () => { await navigator.clipboard.writeText($('post-' + key).value); notify(`${key === 'title' ? 'Title' : 'Description'} copied.`, 'success'); });
   $('captions-download').addEventListener('click', event => { if (dirty() || pendingInputs.size || state.blocked || state.busy || !state.project) { event.preventDefault(); notify('Save the current draft before downloading its captions.'); } });
   video.addEventListener('loadedmetadata', () => seek(state.time)); video.addEventListener('seeked', draw); video.addEventListener('loadeddata', draw); video.addEventListener('error', () => { if (!source()) return; pause(); $('codec-error').hidden = false; }); video.addEventListener('ended', () => { if (state.playing && state.time < duration(state.project?.segments || []) - .1) video.play().catch(() => pause()); });
   // Numeric/word fields allow incomplete typing until change/blur; never call that state saved.
-  document.addEventListener('input', event => { if (event.target.matches('#properties input:not([type=file]),#properties textarea,#project-name')) { pendingInputs.add(event.target); updateControls(); } }, true);
-  document.addEventListener('change', event => { if (!state.blocked) pendingInputs.delete(event.target); updateControls(); }, true);
+  document.addEventListener('input', event => { if (event.target.matches('#properties input:not([type=file]),#properties textarea,#project-name')) { trackPending(event.target); updateControls(); } }, true);
+  document.addEventListener('change', event => { if (!state.blocked) pendingInputs.delete(pendingKey(event.target)); updateControls(); }, true);
   window.addEventListener('beforeunload', event => { if (dirty() || pendingInputs.size || state.saving || state.busy) { event.preventDefault(); event.returnValue = ''; } });
   document.addEventListener('keydown', event => { if (event.target.matches('input,textarea,select,[contenteditable]')) return; if (event.code === 'Space') { event.preventDefault(); run(play); } if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'z') { event.preventDefault(); undo(event.shiftKey); } });
   async function start() { await loadProjects(); const query = new URLSearchParams(location.search); if (query.get('project')) await openProject(query.get('project')); else if (query.get('job')) await createProject({job_id:query.get('job'), ...(query.get('clip') ? {clip_id:query.get('clip')} : {})}); else { render(); notify('Create a project to upload a video, or resume a saved edit.'); } }

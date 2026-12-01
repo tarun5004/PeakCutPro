@@ -143,7 +143,6 @@ footer{display:none}
 .editor{min-height:650px}
 .monitor{height:400px}
 .topbar .brand{margin-right:0}
-.topbar #undo,.topbar #redo{display:none}
 .project-heading{order:2;width:100%;flex-basis:100%}
 .timeline-panel .panel-title{flex-wrap:wrap}
 .timeline-panel .panel-title>div{flex-basis:100%}
