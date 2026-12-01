@@ -117,15 +117,24 @@ def main() -> int:
                 ("Studio timeline rendering and media safety", ["tests/test_editor_render.py"]),
                 ("Studio persistent task lifecycle", ["tests/test_editor_tasks.py"]),
                 ("Studio application gates and integration", ["tests/test_editor_integration.py"])]
+        node = shutil.which("node")
+        if node:
+            runs.append(("Studio browser state and draft lifecycle (mock DOM)", ["tests/test_editor_ui.cjs"]))
+        else:
+            print("SKIP Studio JavaScript development checks: install Node.js 18+ to run node --test tests/test_editor_ui.cjs", flush=True)
         for name, args in runs:
             print(f"\n=== {name} ===", flush=True)
-            r = subprocess.run([sys.executable, *args], cwd=ROOT, env=env, capture_output=True, text=True, encoding="utf-8", errors="replace")
+            command = [node, "--test", *args] if args[0].endswith(".cjs") else [sys.executable, *args]
+            r = subprocess.run(command, cwd=ROOT, env=env, capture_output=True, text=True, encoding="utf-8", errors="replace")
             lines = (r.stdout + r.stderr).splitlines()
             passed = sum(1 for x in lines if x.startswith("PASS"))
             for x in lines:
                 if not x.startswith("PASS") and x.strip():
                     print("  " + x)
-            print(f"  {passed} checks passed")
+            if passed:
+                print(f"  {passed} checks passed")
+            elif r.returncode == 0:
+                print("  Completed; test framework results are shown above.")
             if r.returncode != 0 or any(x.startswith("FAIL") for x in lines):
                 failed.append(name)
     finally:

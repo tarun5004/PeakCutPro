@@ -226,8 +226,9 @@ docker compose up -d --build
 - Each person's videos wait in their own line and the lines take turns, so one person cannot hold everyone up.
 - The server measures its own processor, memory and disk every second. Extra videos and recordings start only
   while there is room, wait briefly when it is nearly full, and continue the moment it frees up.
-- There are no limits on upload size, video length, recordings, creators or storage unless you set them in
-  `.env`. Five videos can be sent at once. Request sizes are always capped, so junk can't fill the memory.
+- Automatic clipping has no configured upload-size, video-length, recording, creator or storage limits unless you
+  set them in `.env`. Five videos can be sent at once. Studio separately caps source videos at 1 GiB/30 minutes
+  and music at 100 MiB. Request sizes are bounded.
 
 ## Tests
 
@@ -237,6 +238,11 @@ python tests/run.py
 
 This starts a copy of the app on a spare port with an empty temporary data folder, runs the permission, abuse and
 queue tests against it, then removes it. It needs no keys and never touches real data.
+
+With Node.js 18+ installed, the runner also checks Studio's JavaScript state and draft lifecycle using a small
+mock DOM. Run those development checks separately with `node --test tests/test_editor_ui.cjs`; no npm packages
+are required. Node.js is not needed to run PeakCutPro itself. Native-browser media and real speech recognition
+are separate acceptance checks, beyond those deterministic tests.
 
 ## Security
 
