@@ -31,6 +31,10 @@ class TestStudioIntegration(unittest.TestCase):
         with patch.object(server, "create_from_link", return_value={"id": "queued123"}) as queue:
             refused = self.client.post("/api/studio/clip-jobs", json=payload)
             self.assertEqual(refused.status_code, 400)
+            unexpected = self.client.post("/api/studio/clip-jobs", json={
+                **payload, "authorized": True, "options": {"campaign": "campaign-id"},
+            })
+            self.assertEqual(unexpected.status_code, 400)
             queue.assert_not_called()
             accepted = self.client.post("/api/studio/clip-jobs", json={**payload, "authorized": True})
         self.assertEqual(accepted.status_code, 200, accepted.text)

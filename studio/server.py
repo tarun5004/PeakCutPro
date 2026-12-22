@@ -1085,7 +1085,9 @@ def studio_clip_job(body: dict = Body(...)):
     if set(body) - {"authorized", "url", "project_id", "asset_id", "options"}:
         raise HTTPException(400, "Choose a Studio video or a supported link.")
     opts = body.get("options", {})
-    if not isinstance(opts, dict):
+    allowed_options = {"content_profile", "asr_provider", "lang", "cap_lang",
+                       "max_clips", "min_len", "max_len", "captions"}
+    if not isinstance(opts, dict) or set(opts) - allowed_options:
         raise HTTPException(400, "Choose valid clip options.")
     opts = {"content_profile": "auto", **opts}
     if "url" in body:
