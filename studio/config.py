@@ -151,6 +151,8 @@ DATABASE_URL = env("DATABASE_URL") or f"sqlite:///{(DATA_DIR / 'peakcut.db').as_
 # a video that is meant to be still must not lose its clips. PEAKCUT_SKIP_STATIC=1 turns it on.
 # The threshold is the mean luma difference between frames: under it, nothing moved.
 SKIP_STATIC = env("PEAKCUT_SKIP_STATIC", "0") == "1"
+ANALYSIS_FRAMES = env("PEAKCUT_ANALYSIS_FRAMES", "0") == "1"
+ANALYSIS_REQUEST_LIMIT = max(1, min(200, int(env("PEAKCUT_ANALYSIS_REQUEST_LIMIT", "24"))))
 STATIC_THRESHOLD = float(env("PEAKCUT_STATIC_THRESHOLD", "0.4"))
 STATIC_MIN_SECONDS = float(env("PEAKCUT_STATIC_MIN_SECONDS", "6"))
 # How long one AI answer may take on a live stream. It is short on purpose: while the AI thinks, the

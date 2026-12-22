@@ -108,8 +108,9 @@ def build_candidates(words, duration, strategy, *, energy=(), activity=(), scene
                 if tail - start > maximum:
                     break
                 if tail - start >= minimum:
+                    end_is_known = boundary < len(tokens) or bool(SENTENCE_END.search(tokens[boundary - 1]))
                     offer(start, tail, " ".join(tokens[first:min(boundary, first + 300)])[:TEXT_LIMIT],
-                          True, True)
+                          end_is_known, True)
                     break
             else:
                 boundary = None

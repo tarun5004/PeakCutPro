@@ -6048,7 +6048,9 @@ function drawClipDlg(full) {
           <span>${fmt(c.end - c.start)}${cr ? ` · ${esc(cr.name)}` : ""}${c.score ? ` · Score ${c.score}` : ""}</span>
           ${cp ? `<span class="ce3-camp cc${cp.color}"><i></i>${esc(cp.name)}</span>` : ""}</div>
           <button class="btn icon ghost sm" data-act="closedlg" aria-label="Close">${ic("x")}</button></div>
-        <div class="ce3-f"><label>Title <small id="cdsaved"></small><button type="button" class="btn sm ghost ce3-ai" data-act="writetext">${ic("bolt")}Write again with AI</button></label><input data-tx="title" maxlength="100" value="${esc(c.title)}" placeholder="What the post is called"></div>
+        <div class="ce3-f"><label>Title <small id="cdsaved"></small><button type="button" class="btn sm ghost ce3-ai" data-act="writetext">${ic("bolt")}Suggest post text</button></label><input data-tx="title" maxlength="100" value="${esc(c.title)}" placeholder="What the post is called"></div>
+        <div id="cd-suggestions" hidden></div>
+        ${c.analysis ? `<details class="sub"><summary>Why this clip was chosen</summary><p>${esc(c.reason || "")}</p><p>${Object.entries(c.analysis.components || {}).map(([key, value]) => esc(key) + " " + esc(String(value)) + "/100").join(" · ")}</p>${c.analysis.quote ? `<p>“${esc(c.analysis.quote)}”</p>` : ""}</details>` : ""}
         <div class="ce3-f"><label>Caption</label><textarea data-tx="description" rows="3" maxlength="2000" placeholder="Write a caption">${esc(c.description)}</textarea></div>
         <div class="ce3-f"><label>Hashtags</label><input data-tx="hashtags" value="${esc((c.hashtags || []).map(t => "#" + t).join(" "))}" placeholder="#gaming #clips"></div>
         ${["done", "error"].includes(c.status) ? `<div class="ce3-f"><label>Style</label><div class="ce3-tpl">${tplChip("cd_tpl", tplOf(c.template) ? c.template : "", {made: !tplOf(c.template)})}
@@ -6798,12 +6800,23 @@ document.addEventListener("click", async e => {
     if (a === "writetext") {
       b.disabled = true; const was = b.textContent; b.textContent = "Writing…";
       try {
-        const t = await send(`/api/jobs/${D.jid}/clips/${D.cid}/write`, {});
-        const f = k => $(`#clipdlg [data-tx="${k}"]`);
-        f("title").value = t.title; f("description").value = t.description; f("hashtags").value = (t.hashtags || []).map(h => "#" + h).join(" ");
-        cdSave("text");
-        return toast("New post text written. Read it over: it is saved as it is.", "ok");
+        const jid = D.jid, cid = D.cid, panel = $("#cd-suggestions");
+        const t = await send(`/api/jobs/${jid}/clips/${cid}/metadata-suggestions`, {});
+        if (!panel?.isConnected || D.jid !== jid || D.cid !== cid) return;
+        panel.hidden = false;
+        panel.innerHTML = `<p class="sub">${esc(t.rationale)}</p><p>${esc(t.description)}</p>
+          ${t.titles.map((row, index) => `<div class="ce3-f"><button type="button" class="btn sm ghost" data-choice="${index}">${esc(row.text)}${index === t.recommended_index ? " (recommended)" : ""}</button><small class="sub">“${esc(row.supporting_quote)}”</small></div>`).join("")}
+          ${t.thumbnail_text ? `<p class="sub">Thumbnail text: ${esc(t.thumbnail_text)}</p>` : ""}`;
+        panel.querySelectorAll("[data-choice]").forEach(choice => choice.addEventListener("click", () => {
+          const current = key => $(`#clipdlg [data-tx="${key}"]`);
+          current("title").value = t.titles[Number(choice.dataset.choice)].text;
+          current("description").value = t.description;
+          current("hashtags").value = (t.hashtags || []).map(tag => "#" + tag).join(" ");
+          cdSave("text");
+          toast("Suggested post text selected", "ok");
+        }));
       } finally { b.disabled = false; b.textContent = was; }
+      return;
     }
     if (a === "postat") {
       const accs = $$("#clipdlg [data-pacc]:checked").map(i => i.value);

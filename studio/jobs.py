@@ -1251,10 +1251,17 @@ def _recognize(job, pcm, on_progress=None, lang=None):
     return result.words
 
 
+def _analysis_provider():
+    # The checkpoint persists only a digest of these settings.
+    return [ai.provider(), ai.models()[:1], ai.base_url()]
+
+
 def _run_job(job):
     from concurrent.futures import ThreadPoolExecutor
     d = Path(job["dir"])
     o = job["options"]
+    measured = "content_profile" in o
+    metrics = job.setdefault("processing_usage", {}) if measured else {}
     optional_speech = (job.get('speech_snapshot') or {}).get('request', {}).get('provider') == 'faster-whisper'
     saved_speech = job.get('speech_snapshot')
     if saved_speech and (d / 'words.json').is_file() and not optional_speech:
@@ -1345,8 +1352,11 @@ def _run_job(job):
         if not job.get("thumb") and media.save_thumb(d, video=audio_file):
             _set(job, thumb=True)
     wav = d / "audio.wav"
+    audio_began = time.perf_counter()
     media.extract_audio(audio_file, wav)
     audio = media.load_audio(wav)
+    if measured:
+        metrics["audio_extraction_wall_seconds"] = round(time.perf_counter() - audio_began, 3)
     wav.unlink(missing_ok=True)
     if src["type"] == "url":
         audio_file.unlink(missing_ok=True)
@@ -1399,7 +1409,12 @@ def _run_job(job):
                 exact[clip["id"]] = (a0 / 16000, b0 / 16000, tw)
                 words_now = tw
         if clip["status"] != "error":
-            render_one(job, clip, words_now)
+            render_start = time.perf_counter()
+            try:
+                render_one(job, clip, words_now)
+            finally:
+                if measured:
+                    clip["render_wall_seconds"] = round(time.perf_counter() - render_start, 3)
 
     cpus = os.cpu_count() or 4
     # clips are made side by side: most of a clip's time is waiting (its piece downloading, the AI listening), not CPU.
@@ -1485,14 +1500,18 @@ def _run_job(job):
             now_on[0] = bi
             hear(bi)
             hear(bi + 1)
+            waited = time.perf_counter()
             bw = heard.pop(bi).result()
+            if measured:
+                metrics["transcript_wait_wall_seconds"] = round(
+                    metrics.get("transcript_wait_wall_seconds", 0) + time.perf_counter() - waited, 3)
         _set(job, progress=max(job["progress"], 0.14 + 0.78 * (b - lo) / max(1, hi - lo)))
         if not forcing:
             words += [dict(w, s=round(w["s"] + shift, 2), e=round(w["e"] + shift, 2)) for w in bw]
             (d / "words.json").write_text(json.dumps(words), encoding="utf-8")
         _set(job, stage=("Looking closely for the best moments" if forcing else "Finding the best moments") + where, word_count=len(words))
         left = int(o["max_clips"]) - len(job["clips"])
-        if left <= 0 or len(bw) < 8:
+        if left <= 0 or (len(bw) < 8 and "content_profile" not in o and not job.get("content_strategy")):
             job["done_blocks"] = bi + 1
             save(job)
             continue
@@ -1508,10 +1527,41 @@ def _run_job(job):
         if profile and profile['resolved'] != 'gaming':
             game = None
         try:
-            found, ai = brain.find_clips(bw, db[s0: s0 + int((b - a) / 16000) + 1], (b - a) / 16000, job["title"],
-                                         job["uploader"], quota, int(o["min_len"]), int(o["max_len"]), notes.append,
-                                         game=game, force=bool(o.get("force")), focus=o.get("focus", ""),
-                                         **({'profile': profile} if profile else {}))
+            duration = (b - a) / 16000
+            energy = db[s0:s0 + int(duration) + 1]
+            if profile:
+                from . import analysis, analysis_checkpoints
+                source = job.get("source_path")
+                if not source and video and video.done() and not video.cancelled() and video.exception() is None:
+                    source = video.result()
+                motion, scenes, frame_reader = [], [], None
+                if config.ANALYSIS_FRAMES and source and profile["resolved"] in analysis.VISUAL_PROFILES:
+                    _check_cancel(job)
+                    motion, scenes = analysis.visual_signals(source, shift, duration)
+                    frame_reader = lambda at: analysis.frame_at(source, shift + at)
+                # Legacy word ends include a display hold that may extend past this block.
+                block_words = [dict(w, e=min(duration, w["e"])) for w in bw if 0 <= w["s"] < duration]
+                identity = [analysis.VERSION, shift, duration, block_words, [float(v) for v in energy],
+                            profile, quota, o["min_len"], o["max_len"], job["title"], o.get("focus", ""),
+                            job.get("speech_snapshot"), config.ANALYSIS_FRAMES,
+                            _analysis_provider()]
+                found, ai = analysis_checkpoints.run(
+                    d, bi, identity,
+                    lambda reserve: analysis.find_clips(
+                        block_words, energy, duration, profile, max_clips=quota, min_len=int(o["min_len"]),
+                        max_len=int(o["max_len"]), title=job["title"], focus=o.get("focus", ""),
+                        activity=motion, scene_boundaries=scenes, frame_reader=frame_reader,
+                        force=bool(o.get("force")), check_cancel=lambda: _check_cancel(job),
+                        before_request=reserve,
+                    ),
+                    mode="forced" if o.get("force") else "normal", request_limit=config.ANALYSIS_REQUEST_LIMIT,
+                )
+            else:
+                found, ai = brain.find_clips(
+                    bw, energy, duration, job["title"], job["uploader"], quota,
+                    int(o["min_len"]), int(o["max_len"]), notes.append,
+                    game=game, force=bool(o.get("force")), focus=o.get("focus", ""),
+                )
         except brain.NoAI as e:
             if not job["clips"]:
                 raise RuntimeError(f"No clips were made. {e}") from e
@@ -1519,6 +1569,10 @@ def _run_job(job):
             found, ai = [], {}
         tokens += ai.get("tokens", 0)
         model = ai.get("model") or model
+        if profile:
+            metrics.setdefault("candidate_blocks", {})[str(bi)] = {
+                key: ai.get(key, 0) for key in ("requests", "tokens", "shortlisted", "frames")
+            }
         if ai.get("note"):
             notes.append(ai["note"])
         if found and statics:
@@ -1533,6 +1587,7 @@ def _run_job(job):
                 else:
                     keep.append(c)
             found = keep
+        _check_cancel(job)
         for c in found:
             c.update(id=f"clip{len(job['clips']) + 1:02d}", start=round(c["start"] + shift, 2),
                      end=round(c["end"] + shift, 2), style=o["style"], layout=o["layout"],
@@ -1569,6 +1624,9 @@ def _run_job(job):
     fetch.shutdown(wait=False)
     o.pop("force", None)
     clips = [c for c in job["clips"] if c.get("status") != "dropped"]
+    if measured:
+        metrics["input_seconds"] = round(span, 3)
+        metrics["render_wall_seconds_sum"] = round(sum(c.get("render_wall_seconds", 0) for c in clips), 3)
     if not clips:
         job["empty_since"] = time.time()     # its source is kept a few days, for "Clip anyway"
     job["ai"] = {"model": model, "tokens": tokens, "log": notes[-5:], "note": ""}

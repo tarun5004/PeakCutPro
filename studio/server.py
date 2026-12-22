@@ -1320,6 +1320,22 @@ def clip_write(jid: str, cid: str):
         raise HTTPException(503, str(e))
 
 
+@app.post("/api/jobs/{jid}/clips/{cid}/metadata-suggestions")
+def clip_metadata_suggestions(jid: str, cid: str):
+    from . import content_profiles, metadata
+
+    job, clip = _clip_or_404(jid, cid)
+    _throttle("clipwrite:" + ctx.uid(), 20, 600, "That's a lot of rewrites in a short time. Wait a few minutes.")
+    usage.set_context(job.get("creator"), job.get("title") or "")
+    profile = job.get("content_strategy") or content_profiles.resolve_profile("gaming" if job.get("game") else "general")
+    try:
+        return metadata.suggest(jobs.spoken_in(job, clip), profile)
+    except ValueError as error:
+        raise HTTPException(400, str(error)) from error
+    except RuntimeError as error:
+        raise HTTPException(503, str(error)) from error
+
+
 @app.patch("/api/jobs/{jid}/clips/{cid}")
 def edit_clip_text(jid: str, cid: str, body: dict = Body(...)):
     job = _job_or_404(jid)
