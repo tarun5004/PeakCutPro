@@ -147,7 +147,7 @@ def asset(pid: str, aid: str):
 @router.post("/projects/{pid}/captions")
 async def captions(pid: str, request: Request):
     data = await _json(request)
-    if set(data) != {"lang"} or not isinstance(data["lang"], str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,24}", data["lang"]):
+    if not {'lang'} <= set(data) <= {'lang', 'asr_provider'} or not isinstance(data["lang"], str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,24}", data["lang"]):
         raise HTTPException(400, "Choose a supported spoken language.")
     with _errors():
         return await run_in_threadpool(_tasks().submit, pid, "captions", data)

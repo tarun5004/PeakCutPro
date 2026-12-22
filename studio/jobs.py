@@ -120,7 +120,18 @@ LIMITS = {"max_clips": (1, 20), "min_len": (5, 120), "max_len": (10, 180), "qual
 def clean_options(options) -> dict:
     """Only known settings, each inside its allowed range. Raises ValueError on nonsense."""
     out = {}
+    from . import processing_options, content_profiles
+    options = options if isinstance(options, dict) else {}
+    if any(k in options for k in ('lang', 'asr_provider')):
+        processing_options.request(options)
     for k, v in (options if isinstance(options, dict) else {}).items():
+        if k in ('asr_provider', 'content_profile'):
+            if not isinstance(v, str):
+                raise ValueError('Choose a provider or content profile by name.')
+            if k == 'content_profile' and v != 'auto' and v not in content_profiles.registry():
+                raise ValueError('Choose a supported content profile.')
+            out[k] = v
+            continue
         if k == "captions":
             if not isinstance(v, bool):
                 raise ValueError("Captions must be on or off.")
@@ -139,7 +150,7 @@ def clean_options(options) -> dict:
         elif k == "layout":
             v = v if v in render.LAYOUTS else DEFAULTS["layout"]
         elif k == "lang":
-            v = v if fetch_model.known(v) else DEFAULTS["lang"]
+            v = str(v)
         elif k == "template":
             v = str(v)[:12]                      # checked when the video is created (templates.pick)
         elif k == "cap_lang":                    # the captions' language: "" is the language spoken
@@ -371,6 +382,8 @@ def create(source: dict, options: dict, enqueue=True, creator=None, kind="video"
         base.update(cap_lang=c.get("cap_lang") or "")
     picked = clean_options(options)
     opts = {**base, **picked}
+    from . import processing_options
+    speech_snapshot = processing_options.snapshot(opts)
     # the look of its clips: the template picked for this video, else the streamer's, else the account's default
     opts["template"], opts["look"] = templates.pick(opts.get("template"), c)
     if picked.get("layout") and not picked.get("template"):    # a layout chosen for this video (e.g. gameplay) wins
@@ -384,7 +397,7 @@ def create(source: dict, options: dict, enqueue=True, creator=None, kind="video"
            "options": opts, "status": "queued", "stage": "Waiting", "progress": 0.0,
            "title": source.get("name", ""), "uploader": "", "duration": 0, "clips": [], "error": None, "ai": {},
            # the campaign this video or recording is clipped for: the creator's campaign in use, unless one is named
-           "campaign": camp}
+           "campaign": camp, "speech_snapshot": speech_snapshot}
     with _lock:
         _jobs[jid] = job
         _by_user.setdefault(job["user"], {})[jid] = job
@@ -659,7 +672,7 @@ def _listen(job, clip, src: Path, off: float, words: list):
     # The words' timing comes from the local model run on this very sound, so it matches the video exactly: the
     # recording's transcript can sit seconds away from the video when its clocks have slipped.
     try:
-        local = transcribe.transcribe(pcm, lang=_speech(job))
+        local = _recognize(job, pcm, lang=_speech(job))
     except Exception:  # noqa: BLE001 - the transcript the clip was found with
         local = [dict(w, s=w["s"] - a, e=w["e"] - a) for w in words if a <= w["s"] <= b]
     got = brain.listen(sound, pcm, b - a, clip["start"] - a, clip["end"] - a, int(o.get("min_len", 15)), int(o.get("max_len", 60)),
@@ -1186,10 +1199,39 @@ def _facecam(job) -> list | None:
     return job["facecam"]
 
 
+def _recognize(job, pcm, on_progress=None, lang=None):
+    saved = job.get('speech_snapshot')
+    if not saved or saved['request']['provider'] == 'legacy':
+        return transcribe.transcribe(pcm, on_progress=on_progress, lang=lang or _speech(job))
+    from . import processing_options
+    def check():
+        if job.get('cancel_asked'):
+            raise Cancelled()
+    result = processing_options.recognize(pcm, saved, on_progress=on_progress, check_cancel=check)
+    if result.timing_quality != 'word':
+        raise ValueError('This recognizer did not provide word timestamps. Choose another prepared model.')
+    job['lang'] = result.language
+    job['speech_result'] = {'provider': result.provider, 'model': result.model, 'revision': result.revision,
+                            'language': result.language, 'timing_quality': result.timing_quality}
+    save(job)
+    return result.words
+
+
 def _run_job(job):
     from concurrent.futures import ThreadPoolExecutor
     d = Path(job["dir"])
     o = job["options"]
+    optional_speech = (job.get('speech_snapshot') or {}).get('request', {}).get('provider') == 'faster-whisper'
+    saved_speech = job.get('speech_snapshot')
+    if saved_speech and (d / 'words.json').is_file() and not optional_speech:
+        from . import processing_options
+        identity = processing_options.legacy_identity(saved_speech['request']['language'])
+        if identity != saved_speech['artifact_identity'] or identity == 'remote:unversioned':
+            raise ValueError('Speech model identity changed or is unversioned. Start a new video instead of reusing its transcript.')
+    if optional_speech:
+        from . import processing_options
+        if not processing_options.available(job['speech_snapshot']):
+            raise ValueError('Optional speech model is missing. See speech capabilities for its preparation command.')
     src = job["source"]
     # Which game this is: what the creator set, or what the title says. It decides the extra rules the AI
     # reads and the tags every post carries.
@@ -1218,8 +1260,8 @@ def _run_job(job):
         _set(job, status="running", stage="Getting the video again", progress=0.05, error=None, clips=[], done_blocks=0)
     else:
         _set(job, status="running", stage="Getting the audio", progress=0.03, error=None, clips=[], ai={}, done_blocks=0)
-    speech = o.get("lang") if fetch_model.known(o.get("lang")) else fetch_model.DEFAULT   # the language spoken
-    if not forcing:
+    speech = o.get('lang', 'en') if optional_speech else o.get("lang") if fetch_model.known(o.get("lang")) else fetch_model.DEFAULT
+    if not forcing and not optional_speech:
         if speech == fetch_model.DEFAULT and not transcribe.model_ready() and not transcribe.REMOTE:
             _set(job, stage="Getting the speech model (one time, about 480 MB)")
             fetch_model.ensure()
@@ -1227,6 +1269,10 @@ def _run_job(job):
         could_borrow = src["type"] == "url" and config.YT_TRANSCRIPT and media.is_youtube(src["url"])
         if speech != fetch_model.DEFAULT and not transcribe.REMOTE and not could_borrow and fetch_model.status(speech) == "missing":
             fetch_model.ensure(speech, start=False)      # says what to do, before any time is spent on the download
+    if saved_speech and not optional_speech and not (d / 'words.json').is_file():
+        from . import processing_options
+        job['speech_snapshot'] = processing_options.snapshot(o)
+        save(job)
     fetch = ThreadPoolExecutor(1)
     video = None
     if src["type"] == "url":
@@ -1330,7 +1376,7 @@ def _run_job(job):
     words, tokens, model = [], 0, None
     done_blocks = 0
     yt = None
-    if src["type"] == "url" and config.YT_TRANSCRIPT and media.is_youtube(src["url"]) and not forcing:
+    if src["type"] == "url" and config.YT_TRANSCRIPT and media.is_youtube(src["url"]) and not forcing and not optional_speech:
         try:
             yt = media.youtube_words(src["url"])
         except Exception:  # noqa: BLE001 - no transcript to borrow: ours is written as usual
@@ -1346,7 +1392,7 @@ def _run_job(job):
     # for the language YouTube says was spoken (English always; others once they are downloaded).
     yt_code = (yt[1].lower().split("-")[0] if yt else "")
     yt_model = yt_code if fetch_model.known(yt_code) and (yt_code == fetch_model.DEFAULT or fetch_model.ready(yt_code)) else ""
-    if not yt and not forcing and speech != fetch_model.DEFAULT and not transcribe.REMOTE and not fetch_model.ready(speech):
+    if not optional_speech and not yt and not forcing and speech != fetch_model.DEFAULT and not transcribe.REMOTE and not fetch_model.ready(speech):
         if fetch_model.state[speech]["doing"]:
             _set(job, stage=f"Waiting for the {fetch_model.label(speech)} speech model to finish downloading")
         fetch_model.ensure(speech, start=False)      # waits for a download already running, else says what to do
@@ -1384,7 +1430,7 @@ def _run_job(job):
                 if now_on[0] == i and p - last[0] > 0.05:      # only the part being shown moves the bar
                     last[0] = p
                     _set(job, progress=max(job["progress"], 0.14 + 0.78 * ((a_ - lo) + p * (b_ - a_)) / max(1, hi - lo)))
-            heard[i] = ahead.submit(ctx.bind(transcribe.transcribe), audio[a_:b_], tp, speech)
+            heard[i] = ahead.submit(ctx.bind(_recognize), job, audio[a_:b_], tp, speech)
 
     # The ad breaks and static screens of the whole video, found once. It reads the video end to end,
     # so it is done here rather than for each clip, and only when asked for.
@@ -1418,10 +1464,20 @@ def _run_job(job):
             continue
         quota = max(1, math.ceil(left / (len(blocks) - bi)))
         s0 = int((a - lo) / 16000)
+        profile = job.get('content_strategy')
+        if 'content_profile' in o and profile is None:
+            from . import content_profiles
+            classified = content_profiles.classify(job['title'], ' '.join(w['w'] for w in words))
+            profile = content_profiles.resolve_profile(o['content_profile'], classified)
+            job['content_strategy'] = profile
+            save(job)
+        if profile and profile['resolved'] != 'gaming':
+            game = None
         try:
             found, ai = brain.find_clips(bw, db[s0: s0 + int((b - a) / 16000) + 1], (b - a) / 16000, job["title"],
                                          job["uploader"], quota, int(o["min_len"]), int(o["max_len"]), notes.append,
-                                         game=game, force=bool(o.get("force")), focus=o.get("focus", ""))
+                                         game=game, force=bool(o.get("force")), focus=o.get("focus", ""),
+                                         **({'profile': profile} if profile else {}))
         except brain.NoAI as e:
             if not job["clips"]:
                 raise RuntimeError(f"No clips were made. {e}") from e

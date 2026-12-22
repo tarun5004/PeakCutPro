@@ -418,7 +418,14 @@ if (typeof document !== 'undefined') (() => {
     const paths = {captions:'captions', export:'exports', metadata:'metadata'};
     const epoch = state.epoch; state.busy = true; updateControls();
     try {
-      const task = await api(`${base}/projects/${state.project.id}/${paths[kind]}`, kind === 'captions' ? {lang: state.project.captions.lang} : {}, 'POST');
+      const provider = $('caption-provider').value;
+      if (kind === 'captions' && provider === 'faster-whisper') {
+        const capabilities = await api('/api/processing/capabilities');
+        const optional = capabilities['faster-whisper'];
+        if (!optional.installed || !optional.model_ready) throw new Error(`Prepare optional recognition first: ${optional.prepare}. Install requirements-asr.txt in the server environment.`);
+      }
+      if (epoch !== state.epoch) return;
+      const task = await api(`${base}/projects/${state.project.id}/${paths[kind]}`, kind === 'captions' ? {lang: state.project.captions.lang, asr_provider: provider} : {}, 'POST');
       if (epoch !== state.epoch) return;
       state.tasks.unshift(task); renderTasks(); notify(kind === 'export' ? `Export queued from saved revision ${task.revision}. Later edits won't change this export.` : kind === 'captions' ? 'Speech recognition queued. Editing during recognition can cause a revision conflict; wait for it to finish.' : 'AI post text queued. Suggestions will appear for review.'); run(() => pollTasks());
     } finally { if (epoch === state.epoch) { state.busy = false; updateControls(); } }

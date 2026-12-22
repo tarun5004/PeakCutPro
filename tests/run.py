@@ -47,7 +47,10 @@ def main() -> int:
         else:
             print("The test server did not start.")
             return 1
-        runs = [("selected upstream compatibility contracts", ["tests/test_upstream_compat.py"]),
+        runs = [("universal content profiles", ["tests/test_content_profiles.py"]),
+                ("optional speech adapter", ["tests/test_speech_adapter.py"]),
+                ("processing option and strategy integration", ["tests/test_processing_integration.py"]),
+                ("selected upstream compatibility contracts", ["tests/test_upstream_compat.py"]),
                 ("permissions", ["tests/test_permissions.py", BASE, str(ROOT), sys.executable]),
                 ("abuse and limits", ["tests/test_abuse.py", BASE, str(ROOT)]),
                 ("queue under load", ["tests/test_load_queue.py", str(ROOT)]),

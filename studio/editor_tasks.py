@@ -104,13 +104,11 @@ def _options(kind, options):
     if kind not in ("captions", "export", "metadata"):
         raise ValueError("Choose captions, export or metadata.")
     options = {} if options is None else options
-    if not isinstance(options, dict) or set(options) != ({"lang"} if kind == "captions" else set()):
+    if not isinstance(options, dict) or (not {'lang'} <= set(options) <= {'lang', 'asr_provider'} if kind == 'captions' else bool(options)):
         raise ValueError("Choose a spoken language for captions; other tasks accept no options.")
     if kind == "captions":
-        from . import fetch_model
-        lang = options["lang"]
-        if not isinstance(lang, str) or not fetch_model.known(lang):
-            raise ValueError("This spoken language is not supported. Choose an installed language in Settings.")
+        from . import processing_options
+        processing_options.request(options)
     return copy.deepcopy(options)
 
 
@@ -133,6 +131,9 @@ def _submit(snapshot, kind, options):
         task = {"id": tid, "project_id": snapshot["id"], "user": uid, "kind": kind, "options": options,
                 "status": "queued", "stage": "Queued", "progress": 0, "error": "", "revision": snapshot["revision"],
                 "result": None, "created": now, "updated": now}
+        if kind == 'captions':
+            from . import processing_options
+            task['speech_snapshot'] = processing_options.snapshot(options)
         directory = _directory(tid)
         directory.mkdir(parents=True)
         try:
@@ -304,11 +305,12 @@ def _wait_resources(project, kind, tid, event):
         event.wait(min(.5, max(0, deadline-time.monotonic())))
 
 
-def _transcribe(project, assets, lang, event, progress):
+def _transcribe(project, assets, lang, event, progress, saved=None):
     from . import fetch_model, media, transcribe
-    if not fetch_model.known(lang):
+    optional = saved is not None and saved['request']['provider'] == 'faster-whisper'
+    if not optional and not fetch_model.known(lang):
         raise ValueError("This spoken language is not supported.")
-    if not transcribe.model_ready(lang):
+    if not optional and not transcribe.model_ready(lang):
         raise ValueError("The speech model for this language is missing. Install it in Settings > Speech models, then retry.")
     source = next(a for a in project["assets"] if a["kind"] == "video")
     if not source["has_audio"]:
@@ -324,6 +326,16 @@ def _transcribe(project, assets, lang, event, progress):
         render._check(event)
         audio = media.load_audio(work / "safe.wav")
         render._check(event)
+
+        if optional:
+            from . import processing_options
+            result = processing_options.recognize(audio, saved, on_progress=progress,
+                                                  check_cancel=lambda: render._check(event))
+            if not result.words or result.timing_quality != 'word':
+                raise ValueError('No aligned speech was found. Check the model and language, then retry.')
+            if len(result.words) > render.MAX_WORDS:
+                raise ValueError('Speech exceeds the caption word limit. Choose a shorter video.')
+            return result.words
 
         words = []
         try:
@@ -397,7 +409,8 @@ def _run_one(uid, tid):
                 if not source["has_audio"]:
                     raise ValueError("This video has no audio track. Choose a video with speech to generate captions.")
                 _update(tid, stage="Generating speech captions")
-                words = _transcribe(project, assets, task["options"]["lang"], event, progress)
+                words = _transcribe(project, assets, task["options"]["lang"], event, progress,
+                                    **({'saved': task['speech_snapshot']} if task.get('speech_snapshot', {}).get('request', {}).get('provider') == 'faster-whisper' else {}))
                 captions = copy.deepcopy(project["captions"])
                 captions["lang"] = task["options"]["lang"]
                 captions["words"] = [{"id": uuid.uuid4().hex, "asset_id": source["id"],

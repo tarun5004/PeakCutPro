@@ -3610,8 +3610,20 @@ const speechLangs = () => S.status.speech || {en:{label:"English", state:"ready"
 const langName = k => { const m = speechLangs()[k]; return m ? m.label + (LANG_NATIVE[k] ? " · " + LANG_NATIVE[k] : "") : k; };
 function langSeg(val) {
   const L = speechLangs(); if (!L[val]) val = "en";
+  queueMicrotask(async () => {
+    try {
+      const caps = await api('/api/processing/capabilities'), menu = $('#o_content_profile');
+      if (menu) menu.innerHTML = '<option value="auto">Detect content type</option>' + caps.profiles.map(p => `<option value="${esc(p.id)}">${esc(p.label)}</option>`).join('');
+      const note = $('#o_speech_help');
+      if (note) note.textContent = `Optional recognition needs a prepared model: ${caps['faster-whisper'].prepare}. Validate caption accuracy before publishing.`;
+    } catch {} // Ordinary English/Arabic still works when capability discovery is unavailable.
+  });
   return `<div class="ob"><div class="ot">Spoken language</div><input type="hidden" id="o_lang" value="${esc(val)}"><div class="seg" role="group" aria-label="Spoken language">${Object.entries(L).map(([k, m]) =>
-    `<button type="button" data-seg="o_lang" data-v="${esc(k)}" aria-pressed="${k === val}">${esc(langName(k))}<small>${k === "en" ? "Default" : m.state === "ready" ? "Ready" : m.state === "downloading" ? "Downloading" : `Adds ${esc(m.size_mb)} MB once`}</small></button>`).join("")}</div></div>`;
+    `<button type="button" data-seg="o_lang" data-v="${esc(k)}" aria-pressed="${k === val}">${esc(langName(k))}<small>${k === "en" ? "Default" : m.state === "ready" ? "Ready" : m.state === "downloading" ? "Downloading" : `Adds ${esc(m.size_mb)} MB once`}</small></button>`).join("")}</div></div>
+    <label>Speech provider<select id="o_asr_provider"><option value="legacy">Existing English / Arabic</option><option value="faster-whisper">Optional multilingual model</option></select></label>
+    <label>Optional model language<select id="o_optional_lang"><option value="auto">Detect automatically</option><option value="en">English</option><option value="hi">Hindi</option><option value="hinglish">Hinglish</option><option value="ar">Arabic</option></select></label>
+    <p class="dim" id="o_speech_help">Optional language applies only to the multilingual model.</p>
+    <label>Content type<select id="o_content_profile"><option value="auto">Detect content type</option></select></label>`;
 }
 function setLang(v) {   // when the creator is changed in the add bar, their language comes with them
   const i = $("#o_lang"); if (!i || !speechLangs()[v]) return;
@@ -3699,6 +3711,11 @@ function jobOptions() {
   const capt = $("#o_captions");          // sent when it is off, or changed by hand: otherwise the style and the streamer decide
   if (capt && (!capt.checked || capt.dataset.overridden)) o.captions = capt.checked;
   if ($("#o_lang")?.value) o.lang = $("#o_lang").value;      // the language spoken
+  if ($('#o_asr_provider')) {
+    o.asr_provider = $('#o_asr_provider').value;
+    o.content_profile = $('#o_content_profile').value;
+    if (o.asr_provider === 'faster-whisper') o.lang = $('#o_optional_lang').value;
+  }
   if ($("#o_caplang")?.value) o.cap_lang = $("#o_caplang").value;   // the captions' language
   if (n("#o_from") !== null) o.range_start = n("#o_from") * 60;
   if (n("#o_to") !== null) o.range_end = n("#o_to") * 60;

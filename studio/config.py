@@ -119,6 +119,10 @@ def _data_folder():
 DATA_DIR, DATA_FROM = _data_folder()
 USERS_DIR = DATA_DIR / "users"          # users/<user id>/{creators,jobs,accounts}
 MODELS_DIR = Path(env("PEAKCUT_MODELS") or DATA_DIR / "models")
+WHISPER_MODEL = env('PEAKCUT_WHISPER_MODEL', 'tiny')
+WHISPER_REVISION = env('PEAKCUT_WHISPER_REVISION', 'd90ca5fe260221311c53c58e660288d3deb8d356')
+WHISPER_THREADS = int(env('PEAKCUT_WHISPER_THREADS', '2'))
+ASR_MODEL_REVISION = env('PEAKCUT_ASR_MODEL_REVISION', 'unversioned')
 TMP_DIR = DATA_DIR / "tmp"
 FONTS_DIR = DATA_DIR / "fonts"          # caption fonts, copied from studio/fonts so every server renders the same
 # YouTube already has a word-by-word transcript of most videos. With this on, that is what the AI reads to find the

@@ -2255,6 +2255,12 @@ def ai_test(request: Request):
 
 
 # ---------------------------------------------------------------- speech models, one per spoken language
+@app.get('/api/processing/capabilities')
+def processing_capabilities():
+    from . import processing_options
+    return processing_options.capabilities()
+
+
 # Only the owner (or an admin, when accounts are on) can download or delete them: they are shared by everyone here.
 def _speech_lang(lang: str) -> str:
     from . import fetch_model

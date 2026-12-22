@@ -448,7 +448,7 @@ even if they are only mildly good. Still start on a full sentence and end after 
 
 
 def find_clips(words, db, duration, title="", uploader="", max_clips=6, min_len=15, max_len=60, log=print, game=None,
-               force=False, focus=""):
+               force=False, focus="", profile=None):
     """The best moments of a video, picked by the AI. With force, it is asked to return its best moments instead of
     none. Raises NoAI when it could not be reached at all. `focus`: what the person clipping wants (a campaign's
     "what to look for"); `game`: the game being played, for its own rules and tags."""
@@ -464,14 +464,25 @@ def find_clips(words, db, duration, title="", uploader="", max_clips=6, min_len=
         windows.append((t, min(duration, t + WINDOW_SEC)))
         t += WINDOW_SEC - OVERLAP_SEC
     per_window = max(2, min(8, int(np.ceil(max_clips * 1.5 / len(windows))) + 1))
-    extra = _game_rules(game)
+    head = HEAD
+    if profile is not None:
+        from . import content_profiles
+        head = HEAD.replace('gaming and streaming videos', 'videos of the selected content type')
+        if profile['resolved'] != 'gaming':
+            game = None
+        extra = content_profiles.prompt_guidance(profile) + '\n' + _game_rules(game)
+    else:
+        extra = _game_rules(game)
     for a, b in windows:
         chunk = [l for l in lines if a <= l["s"] < b]
         if len(chunk) < 3:
             continue
-        prompt = (HEAD.format(title=_safe(title) or "unknown", uploader=_safe(uploader) or "unknown", n=per_window)
+        prompt = (head.format(title=_safe(title) or "unknown", uploader=_safe(uploader) or "unknown", n=per_window)
                   + extra + (FORCE_NOTE.format(n=per_window) if force else "") + _focus(focus)
                   + _rules(min_len, max_len, _fmt(chunk)))
+        if profile is not None and profile['resolved'] != 'gaming':
+            prompt = prompt.replace('- category: one of funny, fail, clutch, rage, shock, take, story, other.',
+                                    '- category: other. The content strategy is recorded separately.')
         if force:
             prompt = prompt.replace("Skip weak moments. Fewer strong clips beat many weak ones. Return [] if nothing is worth clipping.",
                                     "Pick the strongest moments there are, even if they are only mildly good. Never return [].")
