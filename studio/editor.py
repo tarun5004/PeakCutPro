@@ -493,19 +493,59 @@ def import_job(pid, jid, cid=None):
     if not job:
         raise FileNotFoundError("Video not found.")
     base = Path(job["dir"]).resolve()
+    clip = None
+    original = next((Path(p) for p in (job.get("source_path"), job.get("source", {}).get("path"))
+                     if isinstance(p, str) and Path(p).is_file() and Path(p).resolve().is_relative_to(base)), None)
     if cid is not None:
         if not isinstance(cid, str):
             raise FileNotFoundError("Clip not found.")
         clip = next((c for c in job.get("clips", []) if c.get("id") == cid and c.get("status") == "done"), None)
         if not clip or not clip.get("file"):
             raise FileNotFoundError("Completed clip not found.")
-        source = base / "clips" / clip["file"]
+        source = original if clip.get("analysis") and original else base / "clips" / clip["file"]
     else:
-        candidate = next((p for p in (job.get("source_path"), job.get("source", {}).get("path"))
-                          if isinstance(p, str) and Path(p).is_file()), None)
-        if not candidate:
+        if not original:
             raise ValueError("The original video is no longer available. Upload it again.")
-        source = Path(candidate)
+        source = original
     if not source.resolve().is_relative_to(base) or not source.is_file():
         raise FileNotFoundError("The requested video file is no longer available.")
-    return attach_upload(pid, source, source.name, "video")
+    project = attach_upload(pid, source, source.name, "video")
+    if clip and source == original:
+        return _import_clip_timeline(pid, project, base, job, clip)
+    return project
+
+
+def _import_clip_timeline(pid, project, base, job, clip):
+    """Set the project trim and captions in original source seconds."""
+    segment = project["segments"][0]
+    asset = project["assets"][0]
+    start = max(0., float(clip["start"]))
+    end = min(asset["duration"], float(clip["end"]))
+    if end <= start:
+        raise ValueError("The clip does not fit within the original video.")
+    segment.update({"in": start, "out": end})
+    captions = project["captions"]
+    language = job.get("lang")
+    if isinstance(language, str) and re.fullmatch(r"[a-zA-Z0-9_-]{1,24}", language):
+        captions["lang"] = language
+    words_path = base / "words.json"
+    try:
+        with words_path.open("rb") as stream:
+            raw = stream.read(8_000_001)
+        words = json.loads(raw) if len(raw) <= 8_000_000 else []
+    except (OSError, ValueError):
+        words = []
+    for word in words if isinstance(words, list) else []:
+        if len(captions["words"]) >= 20000:
+            break
+        if not isinstance(word, dict) or not isinstance(word.get("w"), str) or not word["w"].strip():
+            continue
+        a, b = word.get("s"), word.get("e")
+        if not all(type(value) in (int, float) and math.isfinite(value) for value in (a, b)):
+            continue
+        if 0 <= a < b and a < end and b > start:
+            captions["words"].append({"id": uuid.uuid4().hex, "asset_id": asset["id"],
+                                      "w": word["w"][:500], "s": a, "e": min(asset["duration"], b)})
+    post = {"title": clip.get("title") or "", "description": clip.get("description") or "",
+            "hashtags": clip.get("hashtags") or []}
+    return save(pid, {"revision": project["revision"], "segments": [segment], "captions": captions, "post": post})

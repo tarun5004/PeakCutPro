@@ -483,6 +483,66 @@ if (typeof document !== 'undefined') (() => {
   document.addEventListener('change', event => { if (!state.blocked) pendingInputs.delete(pendingKey(event.target)); updateControls(); }, true);
   window.addEventListener('beforeunload', event => { if (dirty() || pendingInputs.size || state.saving || state.busy) { event.preventDefault(); event.returnValue = ''; } });
   document.addEventListener('keydown', event => { if (event.target.matches('input,textarea,select,[contenteditable]')) return; if (event.code === 'Space') { event.preventDefault(); run(play); } if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'z') { event.preventDefault(); undo(event.shiftKey); } });
-  async function start() { await loadProjects(); const query = new URLSearchParams(location.search); if (query.get('project')) await openProject(query.get('project')); else if (query.get('job')) await createProject({job_id:query.get('job'), ...(query.get('clip') ? {clip_id:query.get('clip')} : {})}); else { render(); notify('Create a project to upload a video, or resume a saved edit.'); } }
+  let clipJob = null, watchingClips = false;
+  async function generateClips() {
+    if (watchingClips) return;
+    const url = $('clip-source-url').value.trim(), asset = source();
+    if (!$('clip-authorized').checked) throw new Error('Confirm that you have permission to process the video.');
+    if (!url && !asset) throw new Error('Upload a video to this project or enter a video link.');
+    clipJob = null;
+    const provider = $('clip-provider').value;
+    const lang = $('clip-language').value;
+    if (provider === 'legacy' && !['en', 'ar'].includes(lang)) throw new Error('Choose the multilingual speech provider for this language.');
+    const body = {authorized:true, options:{content_profile:$('clip-profile').value, asr_provider:provider, lang},
+      ...(url ? {url} : {project_id:state.project.id, asset_id:asset.id})};
+    const button = $('generate-clips'), panel = $('generated-clips');
+    watchingClips = true; button.disabled = true;
+    panel.textContent = 'Submitting video…';
+    try {
+      clipJob = await api('/api/studio/clip-jobs', body, 'POST');
+      $('cancel-clip-job').hidden = false;
+      while (!['done', 'error', 'cancelled'].includes(clipJob.status)) {
+        panel.textContent = `${clipJob.stage || clipJob.status} · ${Math.round((clipJob.progress || 0) * 100)}%`;
+        await new Promise(resolve => setTimeout(resolve, 2500));
+        clipJob = await api(`/api/jobs/${encodeURIComponent(clipJob.id)}`);
+      }
+      panel.textContent = clipJob.error || clipJob.stage || clipJob.status;
+      for (const clip of clipJob.clips || []) {
+        if (clip.status !== 'done') continue;
+        const line = element('p'), link = element('a');
+        link.href = `/app/studio?job=${encodeURIComponent(clipJob.id)}&clip=${encodeURIComponent(clip.id)}`;
+        link.textContent = `Edit ${clip.title || 'clip'} · ${clip.score}/100`;
+        line.append(link);
+        if (clip.reason) line.append(document.createTextNode(` — ${clip.reason}`));
+        panel.append(line);
+      }
+    } catch (error) {
+      panel.textContent = error.message;
+      if (clipJob?.id) {
+        const link = element('a');
+        link.href = '/app/videos';
+        link.textContent = 'Open All videos to check this job.';
+        panel.append(' ', link);
+      }
+    } finally {
+      watchingClips = false; button.disabled = false; $('cancel-clip-job').hidden = true;
+    }
+  }
+  on('generate-clips', generateClips);
+  on('cancel-clip-job', () => clipJob?.id && api(`/api/jobs/${encodeURIComponent(clipJob.id)}/cancel`, {}, 'POST'));
+  async function start() {
+    api('/api/processing/capabilities').then(capabilities => {
+      for (const profile of capabilities.profiles || []) {
+        const option = element('option');
+        option.value = profile.id; option.textContent = profile.label;
+        $('clip-profile').append(option);
+      }
+    }).catch(() => {});
+    await loadProjects();
+    const query = new URLSearchParams(location.search);
+    if (query.get('project')) await openProject(query.get('project'));
+    else if (query.get('job')) await createProject({job_id:query.get('job'), ...(query.get('clip') ? {clip_id:query.get('clip')} : {})});
+    else { render(); notify('Create a project to upload a video, or resume a saved edit.'); }
+  }
   requestAnimationFrame(tick); run(start);
 })();

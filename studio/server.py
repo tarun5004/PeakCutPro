@@ -1054,6 +1054,69 @@ def create_from_file(file: UploadFile = File(...), options: str = Form("{}"), cr
     return jobs.public(job)
 
 
+@app.post("/api/studio/clip-jobs")
+def studio_clip_job(body: dict = Body(...)):
+    """Queue an authorized URL or an owned, immutable Studio video asset."""
+    from . import editor
+
+    if body.get("authorized") is not True:
+        raise HTTPException(400, "Confirm that you own this video or have permission to process it.")
+    if set(body) - {"authorized", "url", "project_id", "asset_id", "options"}:
+        raise HTTPException(400, "Choose a Studio video or a supported link.")
+    opts = body.get("options", {})
+    if not isinstance(opts, dict):
+        raise HTTPException(400, "Choose valid clip options.")
+    opts = {"content_profile": "auto", **opts}
+    if "url" in body:
+        if "project_id" in body or "asset_id" in body:
+            raise HTTPException(400, "Choose one video source.")
+        return create_from_link({"url": body["url"], "options": opts})
+    pid, aid = body.get("project_id"), body.get("asset_id")
+    if not isinstance(pid, str) or not isinstance(aid, str):
+        raise HTTPException(400, "Choose a Studio video.")
+    try:
+        project = editor.get(pid, private=True)
+        asset = next((a for a in project["assets"] if a["id"] == aid and a["kind"] == "video"), None)
+        if not asset:
+            raise FileNotFoundError()
+        source = editor.asset_path(pid, aid)
+    except FileNotFoundError:
+        raise HTTPException(404, "This Studio video was not found.") from None
+    _need_verified()
+    _throttle("newjob:" + ctx.uid(), 30, 600)
+    _need_ai()
+    size = source.stat().st_size
+    if size > config.MAX_UPLOAD_MB * 1024 * 1024:
+        raise HTTPException(413, "The video exceeds this server's clip upload limit.")
+    try:
+        with _create_lock:
+            _job_slots()
+            _disk.pop(ctx.uid(), None)
+            _quota()
+            if (shutil.disk_usage(config.TMP_DIR).free - size < load.MIN_FREE_DISK_GB * 1e9
+                    or _disk[ctx.uid()][1] + size > config.MAX_USER_GB * 1e9):
+                raise HTTPException(507, "There is not enough room for the processing copy.")
+            job = jobs.create({"type": "file", "path": "", "name": asset["name"]}, opts, enqueue=False)
+            target = jobs.job_dir(job["id"]) / ("source" + source.suffix)
+            try:
+                with source.open("rb") as original, target.open("xb") as dest:
+                    remaining = size
+                    while remaining and (chunk := original.read(min(remaining, 1024 * 1024))):
+                        dest.write(chunk)
+                        remaining -= len(chunk)
+                    if remaining or original.read(1):
+                        raise OSError("Studio media size changed while copying.")
+            except OSError:
+                jobs._set(job, status="error", stage="Could not copy video",
+                          error="Check storage space and try generating clips again.")
+                raise HTTPException(507, "The processing copy could not be saved.") from None
+            job["source"]["path"] = str(target)
+            jobs.enqueue(job)
+        return jobs.public(job)
+    except (ValueError, TypeError) as error:
+        raise HTTPException(400, "Those clip options aren't valid.") from error
+
+
 # ---------------------------------------------------------------- big files, sent in pieces
 # The page cuts a large file into pieces, sends each one, and asks for them to be joined. Each piece is small enough
 # for anything standing in front of the app. Nothing is trusted from the page: the sizes are fixed when the upload

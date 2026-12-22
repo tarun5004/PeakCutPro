@@ -293,6 +293,25 @@ class Projects(StudioCase):
         source.unlink()
         self.assertEqual(self.editor.asset_path(p["id"], p["assets"][0]["id"]).read_bytes(), b"rendered clip")
 
+    def test_v2_clip_import_keeps_original_trim_and_caption_times(self):
+        from studio import editor_render, jobs
+        root = Path(self.folder.name)
+        original = root / "source.mp4"
+        original.write_bytes(b"original")
+        (root / "words.json").write_text(json.dumps([{"w": "Context", "s": 4.2, "e": 4.5}]), encoding="utf8")
+        job = {"id": "job123", "user": "owner_123", "dir": self.folder.name, "source_path": str(original),
+               "source": {}, "lang": "hi", "clips": [{"id": "clip01", "status": "done", "file": "clip.mp4",
+               "analysis": {"version": 1}, "start": 4, "end": 8, "title": "An explanation"}]}
+        with patch.object(jobs, "_jobs", {"job123": job}), patch.object(self.editor, "probe_media",
+             return_value={"duration": 10, "width": 640, "height": 360, "has_audio": True}):
+            project = self.editor.create({"job_id": "job123", "clip_id": "clip01"})
+        self.assertEqual((project["segments"][0]["in"], project["segments"][0]["out"]), (4, 8))
+        self.assertEqual(project["captions"]["words"][0]["s"], 4.2)
+        self.assertAlmostEqual(editor_render.mapped_words(project)[0]["s"], .2)
+        self.assertEqual(project["captions"]["lang"], "hi")
+        self.assertEqual(project["post"]["title"], "An explanation")
+        self.assertEqual(self.editor.asset_path(project["id"], project["assets"][0]["id"]).read_bytes(), b"original")
+
     def test_probe_allows_real_silent_video(self):
         import shutil
         import subprocess

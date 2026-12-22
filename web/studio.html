@@ -26,6 +26,18 @@
       <p class="muted">One video per project. Source files stay unchanged.</p>
       <label class="upload"><span>＋ Upload video</span><input id="video-upload" type="file" accept=".mp4,.mov,.mkv,.webm,.m4v,.avi,.ts,.mpeg,.mpg" disabled></label>
       <progress id="upload-progress" max="100" value="0" hidden></progress><p id="upload-status" class="muted" role="status"></p>
+      <details>
+        <summary>Find clips with AI</summary>
+        <label>Video link (optional)<input id="clip-source-url" type="url" placeholder="YouTube, Twitch or Kick video"></label>
+        <p class="muted">Leave the link empty to use the full video in this project.</p>
+        <label>Content type<select id="clip-profile"><option value="auto">Detect content type</option></select></label>
+        <label>Speech provider<select id="clip-provider"><option value="legacy">Existing English / Arabic</option><option value="faster-whisper">Optional multilingual model</option></select></label>
+        <label>Spoken language<select id="clip-language"><option value="en">English</option><option value="ar">Arabic</option><option value="hi">Hindi</option><option value="hinglish">Hinglish</option><option value="auto">Detect automatically</option></select></label>
+        <label class="check"><input type="checkbox" id="clip-authorized"> I own this video or have permission to process it.</label>
+        <button id="generate-clips">Generate clips</button>
+        <button id="cancel-clip-job" hidden>Cancel generation</button>
+        <div id="generated-clips" role="status"></div>
+      </details>
       <div id="asset-list"></div>
       <p class="limit">Up to 1 GiB · 30 min · 4K source<br>Native preview works best with H.264 MP4 / WebM. If the first frame is blank, press Play to decode it.</p>
       <p class="limit">Text baked into a rendered clip cannot be removed. Import the original video for clean captions.</p>
