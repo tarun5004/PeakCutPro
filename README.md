@@ -52,7 +52,10 @@ version, with sequential video cuts rather than unrestricted multitrack composit
 
 ## Quick start
 
-You need Python 3.10 or newer and `ffmpeg`. On Windows: `winget install Gyan.FFmpeg`. On a Mac: `brew install ffmpeg`.
+You need Python 3.11 or newer and `ffmpeg` (Python 3.12 is recommended on Windows). On Windows: `winget install Gyan.FFmpeg`. On a Mac: `brew install ffmpeg`.
+Python 3.10 installations need a new virtual environment with a supported Python version before updating:
+the security-supported Pillow dependency requires Python 3.11+. Keep your existing environment, settings
+and data until the replacement passes verification. See [local setup and migration](docs/deployment/LOCAL_SETUP.md).
 On Linux: `sudo apt install ffmpeg`. PeakCut finds it by itself and tells you in the dashboard if it is missing.
 
 Put PeakCut in a short folder that stays put: `C:\peakcut` on Windows, `~/peakcut` on a Mac or Linux. Not inside a
