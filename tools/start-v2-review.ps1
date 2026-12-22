@@ -7,21 +7,29 @@ param(
     [ValidateRange(1024, 65535)][int]$Port = 8766
 )
 $ErrorActionPreference = 'Stop'
+function New-PeakCutReviewFixture {
+    param([Parameter(Mandatory)][string]$ParentFolder)
+    $parentPath = [IO.Path]::GetFullPath($ParentFolder)
+    $marker = Join-Path $parentPath '.peakcut-v2-review-fixture'
+    if ((Test-Path -LiteralPath $parentPath) -and
+        (Get-ChildItem -LiteralPath $parentPath -Force | Select-Object -First 1) -and
+        -not (Test-Path -LiteralPath $marker -PathType Leaf)) {
+        throw 'Refusing a nonempty folder without the review marker. Choose a separate empty review parent.'
+    }
+    New-Item -ItemType Directory -Path $parentPath -Force | Out-Null
+    if (-not (Test-Path -LiteralPath $marker)) {
+        'Owned review parent. Each invocation uses a fresh child; preserve previous fixtures.' | Set-Content -LiteralPath $marker
+    }
+    $child = Join-Path $parentPath ('run-' + [guid]::NewGuid().ToString('N'))
+    # No -Force: even an unexpected name collision must fail rather than reuse existing data.
+    New-Item -ItemType Directory -Path $child | Out-Null
+    return $child
+}
 $sourceRoot = Split-Path -Parent $PSScriptRoot
 if (-not (Test-Path -LiteralPath $PythonPath -PathType Leaf)) {
     throw 'Review Python environment is missing. Follow docs/deployment/LOCAL_SETUP.md first.'
 }
-$reviewDataPath = [IO.Path]::GetFullPath($DataFolder)
-$marker = Join-Path $reviewDataPath '.peakcut-v2-review-fixture'
-if ((Test-Path -LiteralPath $reviewDataPath) -and
-    (Get-ChildItem -LiteralPath $reviewDataPath -Force | Select-Object -First 1) -and
-    -not (Test-Path -LiteralPath $marker -PathType Leaf)) {
-    throw 'Refusing a nonempty folder without the review marker. Choose a separate empty data folder.'
-}
-New-Item -ItemType Directory -Path $reviewDataPath -Force | Out-Null
-if (-not (Test-Path -LiteralPath $marker)) {
-    'Isolated V2 review fixture. Not production data.' | Set-Content -LiteralPath $marker
-}
+$reviewDataPath = New-PeakCutReviewFixture -ParentFolder $DataFolder
 $settings = @{
     PEAKCUT_DATA=$reviewDataPath; PEAKCUT_MODELS=$ModelFolder
     PEAKCUT_STORAGE_FILE=(Join-Path $reviewDataPath 'storage.json')
@@ -42,7 +50,8 @@ Push-Location $sourceRoot
 try {
     Write-Host "Review dashboard: http://127.0.0.1:$Port/app"
     Write-Host "Fixture data: $reviewDataPath"
-    Write-Host 'AI uses an unavailable loopback stand-in: no real clip AI calls. Ctrl+C stops this review server.'
+    Write-Host 'Fresh empty fixture: previous AI settings and queued jobs are not loaded. AI starts with an unavailable loopback stand-in.'
+    Write-Host 'Saving real AI settings in this review can enable calls during this run. Ctrl+C stops the server; all review folders are preserved.'
     & $PythonPath -m studio.server
     $reviewExit = $LASTEXITCODE
 } finally {
