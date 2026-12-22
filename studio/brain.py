@@ -289,7 +289,7 @@ def retry_wait(e, attempt, timeout=None):
 
 
 def ask_ai(prompt, schema=None, purpose="AI call", timeout=None, audio=None, temperature=0.4, cheap=False, images=None,
-           *, single_attempt=False, check_cancel=None):
+           *, single_attempt=False, check_cancel=None, max_output_tokens=None):
     """Try each model in order, with retries for rate limits and overloads (see retry_wait).
     Returns (the answer, the model that gave it, tokens used) and notes the tokens in the usage record.
 
@@ -308,6 +308,7 @@ def ask_ai(prompt, schema=None, purpose="AI call", timeout=None, audio=None, tem
         names = names[:1]
     thinking = ai.fix_thinking() if cheap else ""
     cancellation = {"check_cancel": check_cancel} if check_cancel is not None else {}
+    limits = {"max_output_tokens": max_output_tokens} if max_output_tokens is not None else {}
     last = None
     for model in names:
         for attempt in range(1 if single_attempt else TRIES):
@@ -318,7 +319,7 @@ def ask_ai(prompt, schema=None, purpose="AI call", timeout=None, audio=None, tem
                     out, sent, wrote = ai.hear(model, prompt, audio, schema or SCHEMA, timeout, temperature, **cancellation)
                 else:
                     out, sent, wrote = ai.call(model, prompt, schema or SCHEMA, timeout, temperature, images=images,
-                                               thinking=thinking, **cancellation)
+                                               thinking=thinking, **cancellation, **limits)
             except ai.Unreadable as e:       # it answered (and the tokens count), but the answer can't be used
                 usage.record(e.sent, e.wrote, purpose)
                 if check_cancel is not None:

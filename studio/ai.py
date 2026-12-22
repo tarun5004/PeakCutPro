@@ -463,7 +463,7 @@ def _parse(text):
 
 # ---------------------------------------------------------------- one call
 def call(model: str, prompt: str, schema: dict, timeout: float | None = None, temperature: float = 0.4,
-         images=None, thinking: str = "", *, check_cancel=None):
+         images=None, thinking: str = "", *, check_cancel=None, max_output_tokens=None):
     """Ask one model. Returns (the parsed JSON answer, tokens sent, tokens written back).
 
     `timeout` is how long one answer may take. A live stream passes a short one, because a slow
@@ -475,9 +475,10 @@ def call(model: str, prompt: str, schema: dict, timeout: float | None = None, te
     how = PROVIDERS[provider()][2]
     if how == "gemini":
         return _gemini(model, prompt, schema, timeout, temperature, images=images, thinking=thinking,
-                       check_cancel=check_cancel)
+                       check_cancel=check_cancel, max_output_tokens=max_output_tokens)
     return {"openai": _openai, "anthropic": _anthropic}[how](model, prompt, schema, timeout, temperature,
-                                                            images=images, check_cancel=check_cancel)
+                                                            images=images, check_cancel=check_cancel,
+                                                            max_output_tokens=max_output_tokens)
 
 
 # ---------------------------------------------------------------- Gemini only: hearing sound
@@ -620,11 +621,14 @@ def _media_parts(images=None, audio=None) -> list:
     return parts
 
 
-def _gemini(model, prompt, schema, timeout=None, temperature=0.4, images=None, audio=None, thinking="", check_cancel=None):
+def _gemini(model, prompt, schema, timeout=None, temperature=0.4, images=None, audio=None, thinking="", check_cancel=None,
+            max_output_tokens=None):
     url = f"{base_url()}/{_gem(model)}:generateContent"
     headers = {"x-goog-api-key": key()}
     media = _media_parts(images, audio)
     gen = {"temperature": temperature, "responseMimeType": "application/json", "responseSchema": schema}
+    if max_output_tokens is not None:
+        gen["maxOutputTokens"] = max_output_tokens
     if thinking:                   # a number is a thinking budget (older models), a word a thinking level (newer ones)
         gen["thinkingConfig"] = {"thinkingBudget": int(thinking)} if str(thinking).isdigit() else {"thinkingLevel": str(thinking)}
     body = {"contents": [{"role": "user", "parts": media + [{"text": prompt}]}], "generationConfig": gen}
@@ -632,7 +636,8 @@ def _gemini(model, prompt, schema, timeout=None, temperature=0.4, images=None, a
         check_cancel()
     r = httpx.post(url, json=body, headers=headers, timeout=timeout or 120)
     used_plain = False
-    if r.status_code in (400, 422) and "api key" not in r.text.lower() and "api_key" not in r.text.lower():
+    if (max_output_tokens is None and r.status_code in (400, 422)
+            and "api key" not in r.text.lower() and "api_key" not in r.text.lower()):
         # Models like Gemma in the Gemini list support generateContent without responseSchema.
         plain = {"contents": [{"role": "user", "parts": media + [{"text": _wrapped(prompt, schema)}]}]}
         if check_cancel is not None:
@@ -704,7 +709,7 @@ def _from_events(text: str) -> dict:
     return {"choices": [{"message": message}], "usage": usage}
 
 
-def _openai(model, prompt, schema, timeout=None, temperature=0.4, images=None, check_cancel=None):
+def _openai(model, prompt, schema, timeout=None, temperature=0.4, images=None, check_cancel=None, max_output_tokens=None):
     headers = {"Authorization": f"Bearer {key()}"} if key() else {}
     content = _wrapped(prompt, schema)
     if images:
@@ -713,6 +718,9 @@ def _openai(model, prompt, schema, timeout=None, temperature=0.4, images=None, c
     body = {"model": model, "messages": [{"role": "user", "content": content}], "stream": False}
     # Most services accept these two extras; a few models refuse one of them, so they are dropped on a refusal.
     extras = [{"temperature": temperature, "response_format": {"type": "json_object"}}, {"response_format": {"type": "json_object"}}, {}]
+    if max_output_tokens is not None:
+        limit_field = "max_completion_tokens" if provider() == "openai" else "max_tokens"
+        extras = [{limit_field: max_output_tokens}]
     r = None
     for extra in extras:
         if check_cancel is not None:
@@ -727,10 +735,11 @@ def _openai(model, prompt, schema, timeout=None, temperature=0.4, images=None, c
     return _parse(data["choices"][0]["message"].get("content")), int(u.get("prompt_tokens") or 0), int(u.get("completion_tokens") or 0)
 
 
-def _anthropic(model, prompt, schema, timeout=None, temperature=0.4, images=None, check_cancel=None):
+def _anthropic(model, prompt, schema, timeout=None, temperature=0.4, images=None, check_cancel=None, max_output_tokens=None):
     content = [{"type": "image", "source": {"type": "base64", "media_type": typ, "data": base64.b64encode(raw).decode()}}
                for raw, typ in (images or [])] + [{"type": "text", "text": _wrapped(prompt, schema)}]
-    body = {"model": model, "max_tokens": 8192, "temperature": temperature, "messages": [{"role": "user", "content": content}]}
+    body = {"model": model, "max_tokens": max_output_tokens or 8192, "temperature": temperature,
+            "messages": [{"role": "user", "content": content}]}
     if check_cancel is not None:
         check_cancel()
     r = httpx.post(f"{base_url()}/messages", json=body, timeout=timeout or 180,

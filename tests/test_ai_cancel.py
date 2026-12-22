@@ -75,6 +75,17 @@ class Cancellation(unittest.TestCase):
         self.assertEqual([call.args[0] for call in provider.call_args_list], ["first", "first", "first", "fallback"])
         self.assertEqual([call.args[:2] for call in record.call_args_list], [(10, 20)] * 3 + [(3, 4)])
 
+    def test_bounded_request_sends_the_output_limit_without_http_negotiation(self):
+        for provider, token_field in (("gemini", "maxOutputTokens"), ("openai", "max_completion_tokens"),
+                                      ("anthropic", "max_tokens")):
+            with self.subTest(provider=provider), patch.object(ai, "provider", return_value=provider), \
+                    patch.object(ai.httpx, "post", return_value=self.response(provider, 422)) as post:
+                with self.assertRaises(ai.AIError):
+                    ai.call("model", "prompt", brain.SCHEMA, max_output_tokens=640)
+                self.assertEqual(post.call_count, 1)
+                body = post.call_args.kwargs["json"]
+                self.assertEqual(body.get("generationConfig", body)[token_field], 640)
+
 
 if __name__ == "__main__":
     unittest.main()
