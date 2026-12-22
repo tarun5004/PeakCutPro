@@ -139,7 +139,13 @@ check("Arabic can be removed when nothing uses it", (c.delete("/api/speech/ar", 
 
 # ---- choosing the language
 check("a video can be marked as Arabic", jobs.clean_options({"lang": "ar"}), {"lang": "ar"})
-check("an unknown language becomes English", jobs.clean_options({"lang": "xx"}), {"lang": "en"})
+try:
+    jobs.clean_options({"lang": "xx"})
+except ValueError:
+    unknown_rejected = True
+else:
+    unknown_rejected = False
+check("an explicit unknown video language is rejected", unknown_rejected)
 check("videos are English unless chosen", jobs.DEFAULTS["lang"], "en")
 check("a creator can speak Arabic", creators._clean({"lang": "ar"}), {"lang": "ar"})
 check("...but not a made-up language", creators._clean({"lang": "<b>"}), {"lang": "en"})
