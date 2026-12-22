@@ -12,6 +12,24 @@ from studio import jobs, editor_tasks, content_profiles, processing_options, spe
 
 
 class ProcessingIntegration(unittest.TestCase):
+    def test_cancelled_selected_clip_recognition_never_starts_paid_followups(self):
+        from pathlib import Path
+        job={'options':{},'duration':20,'lang':'hi'}
+        clip={'start':2.,'end':10.}
+        with patch.object(jobs,'shows',return_value=(True,False)), patch.object(jobs,'_clip_sound',return_value=(('wav',b''),np.zeros(16000))), patch.object(jobs,'_recognize',side_effect=jobs.Cancelled), patch.object(brain,'listen') as listen, patch.object(brain,'fix_heard') as proofread:
+            with self.assertRaises(jobs.Cancelled): jobs._listen(job,clip,Path('unused'),0,[])
+        listen.assert_not_called(); proofread.assert_not_called()
+
+    def test_renderer_propagates_listen_cancellation_without_rendering(self):
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as temporary:
+            source=Path(temporary)/'source.mp4';source.write_bytes(b'fixture')
+            job={'dir':temporary,'source_path':str(source),'duration':20,'creator':None}
+            clip={'start':2.,'end':10.}
+            with patch.object(jobs,'save'), patch.object(jobs,'can_listen',return_value=True), patch.object(jobs,'_listen',side_effect=jobs.Cancelled), patch.object(brain,'english_captions') as captions, patch.object(brain,'fix_heard') as proofread, patch.object(jobs.render,'render_clip') as render:
+                with self.assertRaises(jobs.Cancelled): jobs.render_one(job,clip,[])
+            captions.assert_not_called();proofread.assert_not_called();render.assert_not_called()
+
     def test_non_gaming_profile_removes_gaming_instruction(self):
         words=[{'w':'A complete useful sentence.', 's':i*3., 'e':i*3.+2} for i in range(5)]
         with patch.object(brain,'ask_ai',return_value=([], 'fake', 0)) as ask:
@@ -21,6 +39,8 @@ class ProcessingIntegration(unittest.TestCase):
         self.assertNotIn('gaming and streaming videos',prompt)
         self.assertNotIn('Pick the moments that only mean something with that game',prompt)
         self.assertNotIn('category: one of funny, fail, clutch',prompt)
+        self.assertNotIn('funny moments, fails, clutch plays, rage',prompt)
+        self.assertIn(content_profiles.resolve_profile('lecture')['selection'],prompt)
 
     def test_capabilities_does_not_load_weights_or_expose_paths(self):
         with patch.object(speech,'_get_model',side_effect=AssertionError('No load')):

@@ -470,6 +470,8 @@ def find_clips(words, db, duration, title="", uploader="", max_clips=6, min_len=
         head = HEAD.replace('gaming and streaming videos', 'videos of the selected content type')
         if profile['resolved'] != 'gaming':
             game = None
+            head = head.replace('funny moments, fails, clutch plays, rage, shock, hot takes, or a short story with a payoff.',
+                                'Choose useful, complete moments using the content strategy below; preserve the speaker meaning and context.')
         extra = content_profiles.prompt_guidance(profile) + '\n' + _game_rules(game)
     else:
         extra = _game_rules(game)

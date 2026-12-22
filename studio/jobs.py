@@ -231,6 +231,11 @@ class Cancelled(Exception):
     """The owner cancelled this video: its work stops at the next step."""
 
 
+def _check_cancel(job):
+    if job.get('cancel_asked'):
+        raise Cancelled()
+
+
 def _set(job, **kw):
     if job.get("cancel_asked") and "status" not in kw and not kw.get("_final"):
         raise Cancelled()
@@ -660,6 +665,7 @@ def shows(job, clip) -> tuple:
 def _listen(job, clip, src: Path, off: float, words: list):
     """A decided clip, heard by the AI once: it moves the start and end onto sentence boundaries and writes the
     captions from the sound. Sets clip["heard"] (its words on the video's clock) and the new start and end."""
+    _check_cancel(job)
     lo = clip.get("src_offset", 0.0) if clip.get("src") else 0.0
     hi = clip.get("src_end") or job.get("duration") or clip["end"]
     a, b = max(lo, clip["start"] - HEAR_BEFORE), min(hi, clip["end"] + HEAR_AFTER)
@@ -673,16 +679,22 @@ def _listen(job, clip, src: Path, off: float, words: list):
     # recording's transcript can sit seconds away from the video when its clocks have slipped.
     try:
         local = _recognize(job, pcm, lang=_speech(job))
+    except Cancelled:
+        raise
     except Exception:  # noqa: BLE001 - the transcript the clip was found with
         local = [dict(w, s=w["s"] - a, e=w["e"] - a) for w in words if a <= w["s"] <= b]
+    _check_cancel(job)
     got = brain.listen(sound, pcm, b - a, clip["start"] - a, clip["end"] - a, int(o.get("min_len", 15)), int(o.get("max_len", 60)),
                        local, near=bool(clip.get("asked")), title=job.get("title") or "", why=clip.get("reason") or "",
                        hook=clip.get("hook") or "", retime=(lambda lang: brain.word_times(sound, lang)) if caps else None,
                        spoken=job.get("lang") or "", heading=head)
     if caps:
         try:                             # the last pass: misheard words fixed from what is being talked about
+            _check_cancel(job)
             talk = " ".join(w["w"] for w in words if clip["start"] - 150 <= w["s"] < clip["start"])
             got["words"] = brain.fix_heard(got["words"], talk, job.get("title") or "")
+        except Cancelled:
+            raise
         except Exception:  # noqa: BLE001 - the words as heard
             pass
     if got.get("hook") and head and not o.get("hook_text"):   # a heading written for the final cut (never over the person's own)
@@ -749,6 +761,7 @@ def sources_of(creator_id, limit=8) -> list:
 
 
 def render_one(job, clip, words):
+    _check_cancel(job)
     d = Path(job["dir"])
     clip["status"] = "rendering"
     save(job)
@@ -765,6 +778,8 @@ def render_one(job, clip, words):
             try:                         # the first time only: a clip someone has re-trimmed keeps their cut
                 usage.set_context(job.get("creator"), job.get("title") or "")
                 _listen(job, clip, src, off, words)
+            except Cancelled:
+                raise
             except brain.NoSpeech as e:
                 if not clip.get("asked"):        # a break screen or music: left out (a clip someone asked for is still made)
                     clip.update(status="dropped", error=None)
@@ -796,11 +811,14 @@ def render_one(job, clip, words):
                 try:
                     usage.set_context(job.get("creator"), job.get("title") or "")
                     talk = " ".join(w["w"] for w in words if clip["start"] - 150 <= w["s"] < clip["start"])
+                    _check_cancel(job)
                     fixed = brain.fix_heard(raw, talk, job.get("title") or "")
                     keep = [w for w in heard["words"] if not (clip["start"] - 0.3 <= w["s"] < clip["end"])]
                     heard.update(words=sorted(keep + fixed, key=lambda w: w["s"]))
                     heard.pop("raw", None)
                     raw = fixed
+                except Cancelled:
+                    raise
                 except Exception:  # noqa: BLE001 - the words as heard
                     pass
         elif clip.get("fixed_for") == span and clip.get("fixed_words") and not any(
@@ -810,14 +828,20 @@ def render_one(job, clip, words):
             raw = [w for w in words if clip["start"] - 1 <= w["s"] <= clip["end"] + 1]
             try:
                 usage.set_context(job.get("creator"), job.get("title") or "")
+                _check_cancel(job)
                 raw = brain.english_captions(raw, job.get("lang") or "", job.get("title") or "",
                                              youtube_english=lambda: _english_part(job, clip))
                 try:                       # then read as one passage and proofread, each word on its own moment
                     talk = " ".join(w["w"] for w in words if clip["start"] - 150 <= w["s"] < clip["start"])
+                    _check_cancel(job)
                     raw = brain.fix_heard(raw, talk, job.get("title") or "")
+                except Cancelled:
+                    raise
                 except Exception:  # noqa: BLE001 - the tidied words
                     pass
                 clip.update(fixed_words=raw, fixed_for=span)
+            except Cancelled:
+                raise
             except Exception:  # noqa: BLE001 - captions still render with the words as heard
                 pass
         # the language picked for the captions (a recording: the streamer's, as it is now): translated by meaning,
@@ -834,8 +858,11 @@ def render_one(job, clip, words):
             else:
                 try:                              # the captions only: the heading is never translated
                     usage.set_context(job.get("creator"), job.get("title") or "")
+                    _check_cancel(job)
                     raw, _hk = brain.translate_captions(raw, tl, job.get("title") or "", "")
                     clip.update(trans_words=raw, trans_for=tkey)
+                except Cancelled:
+                    raise
                 except Exception:  # noqa: BLE001 - the captions in the language spoken
                     pass
         # the last word on it: whatever was said, nothing is drawn in Hindi or Urdu script
@@ -848,11 +875,13 @@ def render_one(job, clip, words):
             clip["hashtags"] = creators.with_tags(who, clip.get("hashtags"), job.get("campaign"))
         extras = creators.clip_extras(who, job.get("campaign")) if (who or job.get("campaign")) else None
         if isinstance(clip.get("look"), dict) and clip["look"].get("cam"):       # a style with the streamer's cam
+            _check_cancel(job)
             box = clip["look"].get("cam_src") or _cam_box(job, who, src)          # drawn on the style, else found
             if box:
                 extras = {**(extras or {}), "cam": box}
         need, got_h = int((job.get("options") or {}).get("quality") or 1080), int(job.get("height") or 0)
         clip["soft"] = bool(got_h and need > 1080 and got_h < need / 2)     # e.g. a 720p video with a zoomed-in cam
+        _check_cancel(job)
         out = render.render_clip(src, d / "clips", clip["id"], local, near, job["width"], job["height"], extras=extras)
         clip.update(out, status="done", version=clip.get("version", 0) + 1, error=None)
         post = {k: clip[k] for k in ("title", "description", "hashtags", "hook", "start", "end", "score")}
@@ -866,6 +895,10 @@ def render_one(job, clip, words):
                     fn(job, clip)
                 except Exception:  # noqa: BLE001
                     traceback.print_exc()
+    except Cancelled:
+        clip.update(status='dropped', error=None)
+        save(job)
+        raise
     except Exception as e:  # noqa: BLE001
         clip.update(status="error", error=safe.friendly(e, 400))
         creators.log(job["creator"], f"Clip failed: {safe.friendly(e, 200)}")
@@ -1200,6 +1233,7 @@ def _facecam(job) -> list | None:
 
 
 def _recognize(job, pcm, on_progress=None, lang=None):
+    _check_cancel(job)
     saved = job.get('speech_snapshot')
     if not saved or saved['request']['provider'] == 'legacy':
         return transcribe.transcribe(pcm, on_progress=on_progress, lang=lang or _speech(job))
