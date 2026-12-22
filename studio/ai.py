@@ -335,7 +335,14 @@ def explain(e, about: str = "") -> str:
         return f"{service} is very busy right now. Try again in a minute, or pick another model."
     if status in ("401", "403") or "api key" in low or "api_key" in low or "unauthorized" in low or "permission" in low:
         return f"{service} refused the key. Paste a working key on the AI page."
-    if "no longer available" in low or "deprecated" in low or "retired" in low or "discontinued" in low:
+    # A deprecated request setting does not mean that its model has been retired.
+    refused_setting = bool(re.search(r"\b(temperature|top_p|top_k|max_tokens|stop_sequences|response_format|tool_choice|"
+                                     r"frequency_penalty|presence_penalty|thinking)\b", low))
+    # Keep explicit model retirement advice even when another clause mentions a setting.
+    explicit_model = bool(re.search(r"\b(?:deprecated|retired|discontinued)\s+model\b|"
+                                    r"\bmodel\s+[^;\n]{0,100}?\b(?:retired|deprecated|discontinued|no longer available)\b", low))
+    retirement = any(word in low for word in ("no longer available", "deprecated", "retired", "discontinued"))
+    if retirement and (not refused_setting or explicit_model):
         return f"{service} has retired \"{name}\" (or it isn't available to new keys). Open the AI page, press Find models and pick a newer model."
     # Only a 404 that is about a model says the model is unknown. A 400 like "API key not found" or a stray
     # "404" inside some other message must not be reported as an unknown model.
