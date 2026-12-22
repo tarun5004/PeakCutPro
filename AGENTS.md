@@ -2,6 +2,18 @@
 
 A short map for contributors and AI coding assistants.
 
+## PeakCutPro V2 source of truth
+
+Before V2 work or a continuation, read `docs/requirements/PEAKCUTPRO_V2_SPEC.md`,
+`docs/IMPLEMENTATION_PLAN.md` and `docs/audit/EVIDENCE_LOG.md`. The first file is the exact user specification;
+the other two distinguish planned work from implemented and verified milestones. Do not reconstruct phases
+from conversation memory or mark a phase complete without its acceptance evidence.
+
+Preserve the existing Studio and installed checkout. Audit actual branches, processes, data locations and
+dependencies before relying on older notes. Keep model/provider benchmarks, mocked tests, real media checks,
+container smoke tests and deployment evidence separate. The specification's production-ready title is a goal,
+not a claim about the current app. Do not push or create billable resources without explicit authorization.
+
 ## Installing or updating PeakCut for someone
 
 **Before installing, ask the person where to put it**, and suggest a short, permanent folder: `C:\peakcut` on
