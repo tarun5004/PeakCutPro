@@ -6,8 +6,10 @@
    The loopback `/healthz` response exposes activity counts. Once idle, stop writers before making a
    filesystem snapshot. Copy media folders, project JSON, candidate checkpoints, `.env`, storage settings
    and required secret files to a new private backup location. Protect the destination with restricted access.
-3. For SQLite, use SQLite's backup API or the `.backup` command and run `PRAGMA integrity_check;` on the
-   backup. Preserve WAL and SHM with an offline cold copy when using filesystem-only backup. For PostgreSQL,
+3. For SQLite, `python tools/sqlite_snapshot.py <live-database> <new-backup-file>` reads committed WAL
+   changes via SQLite's backup API, validates the result and publishes the copy on filesystems supporting
+   hard links. The same command can restore a backup to a **new** database file. Preserve WAL and SHM with
+   an offline cold copy when using filesystem-only backup. For PostgreSQL,
    take a `pg_dump --format=custom` archive. List it with `pg_restore --list` before proceeding. Keep the
    media snapshot and database from the same maintenance window.
 4. Restore into **new directories and a new database**. Start the recorded app revision on a spare loopback
