@@ -3,7 +3,7 @@
 ## Scope and reproducibility
 
 Application/test baseline: existing Studio commit `ddd809de989dbfb1b0370a093f85e20c5a848ab5`.
-V2 documentation was then added on `feat/peakcutpro-v2`; no application source was changed during this baseline.
+V2 documentation was then added on the branch now named `codex/peakcutpro-v2`; no application source was changed during this baseline.
 The installed checkout and earlier Studio worktree were separately inspected and retained. Port8765 refused
 connection at initial inspection; no running-user-workload throughput or live-provider quality is inferred.
 Raw command output and source comparisons are retained in ignored `.superpowers/v2-audit/`.

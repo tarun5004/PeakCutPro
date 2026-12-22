@@ -25,7 +25,7 @@ integrations. Optional new ASR/storage adapters must remain optional and be benc
 
 - Initially opened checkout was detached at `253cd9d`, with no local source changes.
 - Existing Studio source was freshly verified clean at `ddd809d` on `feat/studio-workspace`.
-- V2 branch `feat/peakcutpro-v2` starts from that existing Studio snapshot; no other checkout was moved or updated.
+- V2 branch `codex/peakcutpro-v2` starts from that existing Studio snapshot; no other checkout was moved or updated.
 - Installed checkout was separately verified at `253cd9d`; HTTP port8765 refused connection at initial inspection.
 - GitHub connector is not authenticated. Public upstream source audit uses public endpoints, without executing scripts.
 - Previous test/benchmark claims are historical evidence only; fresh baseline is required below.
@@ -34,7 +34,7 @@ integrations. Optional new ASR/storage adapters must remain optional and be benc
 
 | Milestone | Phase coverage | Current state | Acceptance |
 |---|---|---|---|
-| M0 | 0,1; design for2,3 | In progress | Baseline tests/resources/lifecycle audit; pinned upstream source matrix; actionable LLD |
+| M0 | 0,1; design for2,3 | Audit complete; known constraints recorded | Baseline/resource/lifecycle/source matrix and LLD committed42312ae; regression capacity exceptions documented |
 | M1 | 5,6 | In progress | Pure strategies implemented; review, adapter, caller integration and real ASR acceptance remain |
 | M2 | 7,9,12 | Pending | Staged candidates, content-aware scoring/context checks, three grounded metadata alternatives |
 | M3 | 8,10,16 | Pending | Owner-safe cache/budgets/dedup; media efficiency; measured usage and dated cost estimates |
@@ -45,13 +45,13 @@ integrations. Optional new ASR/storage adapters must remain optional and be benc
 
 | Phase | Requirement | State | Evidence / next check |
 |---|---|---|---|
-| 0 | Repository autopsy | In progress | docs/audit/BASELINE_AUDIT.md; run baseline before implementation |
+| 0 | Repository autopsy | Audited | docs/audit/BASELINE_AUDIT.md; actual baseline failures/resource observations preserved |
 | 1 | Upstream source audit | Audited; selected ports tested | Pinned e1813d8f source matrix in docs/audit/UPSTREAM_SYNC.md; deferred imports explicit; no ancestry imported |
 | 2 | Cost-first architecture | Pending | Existing module map, boundaries, worker/API contracts |
 | 3 | Three deployment profiles | Pending | Local, single-server and on-demand settings/config validation |
 | 4 | Durable jobs | Pending | Atomic claim/lease/checkpoint/idempotency/crash/cancel regressions |
 | 5 | Universal profiles | In progress | Nine pure strategies and eight focused tests; pipeline integration and category quality unverified |
-| 6 | Multilingual ASR | Pending | English/Hindi/Hinglish + existing Arabic; real quality/runtime/RAM evidence |
+| 6 | Multilingual ASR | In progress; quality acceptance open | Reviewed adapter + real tiny/base explicit/auto observations; Hindi/Hinglish output inadequate; caller integration under development |
 | 7 | Staged multimodal candidates | Pending | Cheap signals, filtering, selected-frame use and reranking |
 | 8 | Inference efficiency | Pending | Routing/cache/version keys/budget/dedup/token tracking tests |
 | 9 | Content-aware scoring | Pending | Weighted scores, context/boundary/duplicate validation |
@@ -59,7 +59,7 @@ integrations. Optional new ASR/storage adapters must remain optional and be benc
 | 11 | Storage | Pending | Local/optional object adapter, quotas, safe retention and access |
 | 12 | YouTube metadata | Pending | Three titles/recommendation/description/tags/rationale; no re-render |
 | 13 | Studio | Pending | Ingest -> generate -> editable clips; profiles/language/scores/progress |
-| 14 | Security | Pending | Ownership/URL validation/limits/subprocess/secrets/dependency checks |
+| 14 | Security | In progress | Pillow13/Python3.11 floor96cc2cb; full ownership/URL/subprocess/deployment audit still pending |
 | 15 | Rights/publishing | Pending | Authorized inputs; user review; no legal-clearance claims |
 | 16 | Cost visibility | Pending | Measured usage, explicit estimates, official dated pricing/scenarios |
 | 17 | Deployment | Pending | Container/config/smoke/health/readiness/migration/backup/rollback |
@@ -76,7 +76,7 @@ become a claim of legal clearance. Cleanup must preserve source media and all ac
 
 - [x] Read and byte-copy user spec; verify SHA256; write user-authorized persistent memory reference.
 - [x] Inspect actual checkouts and preserve existing Studio as the V2 base.
-- [ ] Complete M0 baseline/upstream audits and write task-level LLD before implementation.
+- [x] Complete M0 baseline/upstream audits and write task-level LLD before implementation; retain actual failures and limits.
 - [ ] Implement and verify M1–M5 incrementally; append commands/results/commit IDs after each.
 - [ ] Run full end-to-end acceptance and publish an honest final report of completed/unverified work.
 

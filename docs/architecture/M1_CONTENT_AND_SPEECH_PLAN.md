@@ -81,6 +81,46 @@ After reviewing Tasks1/2, inspect exact new contracts and expand job/Studio/API 
 content selection, immutable resolved snapshots, safe readiness and correct source timestamps. Preserve old job
 schemas and legacy defaults; no frontend redesign. Add route/options/cancellation/revision regressions before changes.
 
+Integration responsibilities and contracts:
+
+- Deployment configuration chooses the optional model/revision/threads, defaulting to a pinned tested tiny model
+  for smoke support. Requests choose only provider/language/profile; they cannot select arbitrary model paths,
+  deployment JSON, large models, thread counts or downloads. No startup model fetching is introduced.
+- Existing jobs without V2 fields retain their current behavior. Newly submitted jobs accept validated
+  `content_profile` (`auto` or a registry ID) and `asr_provider` (`legacy` or `faster-whisper`). Invalid explicit
+  language/provider pairs fail before scheduling instead of silently becoming English. Existing missing-option
+  legacy defaults remain English. The adapter receives `media.load_audio(...).astype(float32)/32768` once.
+- Snapshot the configured speech request at job/task creation. Persist the resolved content strategy before the
+  first AI analysis; manual wins, otherwise classify bounded title/transcript evidence with general fallback.
+  Saved snapshots survive configuration changes on resume. Do not reuse transcript checkpoints across a changed
+  provider/model/revision/language. Legacy artifact-version invalidation must be explicit, not assumed from
+  a request label. Existing YouTube transcript reuse and configured remote English/Arabic ASR remain supported.
+- `brain.find_clips` gains optional trusted content strategy input; absence preserves its old contract.
+  New strategy prompts must not inherit forced gaming selection/categories/tags for spiritual/lecture/music.
+  Preserve `_safe`, `_text`, AI accounting, clip bounds/context checks and no-view-promises. Live changes belong
+  to later staged analysis unless the same bounded compatible contract can be reused safely.
+- Jobs retain canonical source-relative words and actual detected language/provider/timing-quality diagnostics.
+  Unsupported/segment-only transcripts produce actionable results rather than fabricated aligned captions.
+  Cancellation propagates around optional lazy transcription and is never treated as a fallback opportunity.
+- Extend Studio caption task options additively: old `{lang}` stays valid; explicit provider is optional.
+  Existing rendering, immutable project revisions, ownership, word limits and resource reservations remain.
+  Only the new provider path uses the new adapter; preserve the old chunk/unload behavior for legacy.
+- Expose read-only capabilities with profile IDs/labels and language/provider/model readiness, including configured
+  remote legacy availability. Use the configured pinned optional request. Never return absolute model paths or
+  secrets, load weights, install packages, download models, or accept owner IDs in the capability request.
+- Add simple profile/provider/language controls to existing ingest/Studio caption forms using capabilities,
+  keeping palette/no-shadow conventions. An unavailable model gives the exact preparation command and retry
+  guidance. Broader Studio auto-generation/editable-source integration stays in M5 and must not be claimed here.
+
+Required regressions: old option/task payloads unchanged; invalid explicit combinations rejected; snapshot reuse
+on resume/config edits; manual override and unknown fallback; nongaming guidance/tag behavior; actual Unicode
+preservation; selected language reaches adapter; callback cancellation; owner-safe capability response; no eager
+optional import/network; a missing optional package/model cannot disable ordinary startup or legacy recognition.
+
+Real acceptance is parent-owned: pinned licensed English/Hindi/Hinglish samples, measured model load/recognition/
+cache runtime and sampled memory, normalized word error with its limitations, plus current full regression.
+Tiny-model smoke behavior alone is not evidence of useful universal clipping quality or production readiness.
+
 - [ ] Implement and verify API/job/Studio capability integration using new adapters.
 - [ ] Prepare optional backend in an isolated environment only after disk/RAM checks. Existing installed environment
   stays unchanged. Benchmark licensed short English/Hindi/Hinglish samples and record provenance and limitations.

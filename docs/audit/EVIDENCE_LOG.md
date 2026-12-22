@@ -43,3 +43,7 @@ All V2 implementation/evaluation/deployment acceptance remains pending.
 ## Post-port regression and M1 helper review
 
 The mixed-snapshot post-port full runner completed and reported one failed group: facecam AI positive face-containment. A subsequent isolated tests/test_facecam_ai.py run passed all8 checks with no source edit. This is an unresolved intermittent failure, not full-suite acceptance. Read-only review approved the three selected ports after6c92dd4. M1 profile helpers554f045/a2fb3a4 pass8 focused tests; scoped rereview approves normalized distinct keyword evidence. No caller integration or category benchmark yet. Optional dependency installation is isolated at C:\pcstudio\.venv; installed C:\peakcut environment stays unchanged.
+
+## Isolated dependency and real speech observations
+
+New C:\pcstudio\.venv installation exit0/pipcheckclean: Pillow13/faster-whisper1.2.1. Fullsuiteexit1 onlyStudio diskreserve failures; same-source13render/9integration tests passed with explicittest-only1.5GBreserve, productiondefault3GBunchanged.96cc2cb pins Pillow13 anddocumentsPython3.11+floor; installedC:\peakcutvenvnotchanged. RealCCBY4FLEURS andoriginalCCBYSA4MUCSfixtures runoffline onpinnedtiny/base. Englishone-sampleWER5.26%; Hindi/Hinglish outputpoor, qualityacceptanceOPEN. Baseautosamples returnen/hi/hi, notcontentcorrectnessproof. Diagnostics/load/privatecommit/cachemetrics in docs/testing/EVALUATION_REPORT.md. No paid API/provider/cloud/push. Branchrenamedcodex/peakcutpro-v2 withoutrewritingcommits.
