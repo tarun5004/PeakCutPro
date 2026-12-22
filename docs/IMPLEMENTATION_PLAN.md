@@ -35,7 +35,7 @@ integrations. Optional new ASR/storage adapters must remain optional and be benc
 | Milestone | Phase coverage | Current state | Acceptance |
 |---|---|---|---|
 | M0 | 0,1; design for2,3 | Audit complete; known constraints recorded | Baseline/resource/lifecycle/source matrix and LLD committed42312ae; regression capacity exceptions documented |
-| M1 | 5,6 | In progress | Pure strategies implemented; review, adapter, caller integration and real ASR acceptance remain |
+| M1 | 5,6 | Implementation reviewed; acceptance open | Profiles/adapter/jobs/Studio controls integrated; focused tests pass; poor Hindi/Hinglish quality and live/final full validation remain open |
 | M2 | 7,9,12 | Pending | Staged candidates, content-aware scoring/context checks, three grounded metadata alternatives |
 | M3 | 8,10,16 | Pending | Owner-safe cache/budgets/dedup; media efficiency; measured usage and dated cost estimates |
 | M4 | 2,3,4,11,14,17 | Pending | Durable ownership/checkpoints, worker entrypoint, storage/security, tested deployment/rollback |
@@ -50,8 +50,8 @@ integrations. Optional new ASR/storage adapters must remain optional and be benc
 | 2 | Cost-first architecture | Pending | Existing module map, boundaries, worker/API contracts |
 | 3 | Three deployment profiles | Pending | Local, single-server and on-demand settings/config validation |
 | 4 | Durable jobs | Pending | Atomic claim/lease/checkpoint/idempotency/crash/cancel regressions |
-| 5 | Universal profiles | In progress | Nine pure strategies and eight focused tests; pipeline integration and category quality unverified |
-| 6 | Multilingual ASR | In progress; quality acceptance open | Reviewed adapter + real tiny/base explicit/auto observations; Hindi/Hinglish output inadequate; caller integration under development |
+| 5 | Universal profiles | Implemented; category acceptance open | Nine strategies, job snapshots, nongaming prompts and controls; mocked integration verified, real category clipping quality unverified |
+| 6 | Multilingual ASR | Implemented experimental path; quality acceptance open | Reviewed adapter and caller integration; real tiny/base explicit/auto observations show inadequate Hindi/Hinglish output |
 | 7 | Staged multimodal candidates | Pending | Cheap signals, filtering, selected-frame use and reranking |
 | 8 | Inference efficiency | Pending | Routing/cache/version keys/budget/dedup/token tracking tests |
 | 9 | Content-aware scoring | Pending | Weighted scores, context/boundary/duplicate validation |
@@ -82,3 +82,26 @@ become a claim of legal clearance. Cleanup must preserve source media and all ac
 
 Do not infer completion from code presence. Full milestone tasks are expanded after the M0 audit identifies the
 existing interfaces and exact gaps; pending work remains pending until its own evidence is recorded.
+
+## Current handoff boundary
+
+M0 audit/source review is recorded. M1 implementation16ab22f/e7c74f6 and helper commits passed scoped
+reviews; final branch review found one manual-launcher isolation issue, fixed/reviewed in f0d70b7. Fresh
+Python3.12/Pillow13 focused checks:8 profile +15 speech adapter +12 processing +9 Studio route tests passed.
+Inline index JavaScript syntax and the non-launch PowerShell fixture-isolation regression passed.
+
+This is **not all-phase completion**. M1 quality/live acceptance remains open; M2–M5 implementation has not
+started. M2 has a task-level plan only. The full default dependency-environment regression previously exited1
+at real disk reserves; targeted temporary-fixture follow-ups passed with an explicit lower test-only reserve.
+A final frozen whole-workflow run has not been accepted.
+
+The assistant's direct isolated review-server launch was rejected by automatic approval review, with only
+`blocked by policy` as its stated reason. No alternative server launch was attempted as a workaround. The
+user's concrete manual step is `tools/start-v2-review.ps1`: syntax and pure fixture isolation were verified,
+but server startup/browser behavior were not. It creates a fresh child fixture each run, preserves prior
+data, and starts with an unavailable loopback AI stand-in. Saving real AI settings during a review can enable
+real calls. Do not relabel this launcher as a normal production deployment or bypass the launch restriction.
+
+Keep the queued legacy Studio model-identity limit, dropped Studio auto diagnostics and stat-based identity
+limitations visible in the evaluation report before claiming immutable-model execution. Recognition cache
+is process-local, not durable restart recovery. No paid test, cloud resource or push was performed.

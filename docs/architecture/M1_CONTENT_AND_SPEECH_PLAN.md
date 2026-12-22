@@ -40,11 +40,11 @@ Nine IDs: gaming,podcast,lecture,spiritual,music,sports,entertainment,news,gener
 selection/context/metadata rules and audio/visual signal preferences. New guidance must preserve speaker meaning
 and avoid gaming tags/emoji rules on unrelated content.
 
-- [ ] RED: all nine required strategies; unknown/manual/auto decisions; Hindi/English mixed evidence; finite and
+- [x] RED: all nine required strategies; unknown/manual/auto decisions; Hindi/English mixed evidence; finite and
   normalized weight boundaries; immutable snapshots; malformed deployment JSON; injected source instructions
   treated as data. Run the new test file and observe missing-contract failures.
-- [ ] Implement the minimal profile/config/classifier helpers from the LLD.
-- [ ] GREEN: run the new suite, compile and diff checks; document heuristic/quality limits and commit focused files.
+- [x] Implement the minimal profile/config/classifier helpers from the LLD.
+- [x] GREEN: run the new suite, compile and diff checks; document heuristic/quality limits and commit focused files.
 
 ## Task 2: Optional multilingual recognition contract
 
@@ -69,11 +69,11 @@ validated transcript cache keys include owner, audio digest and every relevant r
 Do not write secrets/absolute user paths into cache/log/public results. Missing word timestamps remain labelled
 segment-only; do not invent alignment.
 
-- [ ] RED: legacy en/ar unchanged with fake decoder; no eager optional import/download; auto/Hindi/Hinglish
+- [x] RED: legacy en/ar unchanged with fake decoder; no eager optional import/download; auto/Hindi/Hinglish
   metadata and Unicode words; no language substitution; generator cancellation/fallback bounds; invalid/out-of-range
   times; cache hit/invalidation/owner isolation; model initialization serialization and actionable missing package/model.
-- [ ] Implement lazy adapter, versioned cache, capability/preparation contracts and optional requirements.
-- [ ] GREEN: new suite and relevant legacy speech tests; compile/diff; focused commit and exact contract report.
+- [x] Implement lazy adapter, versioned process cache, capability/preparation contracts and optional requirements.
+- [x] GREEN: new suite and relevant legacy speech tests; compile/diff; focused commit and exact contract report.
 
 ## Task 3: Caller integration and real acceptance
 
@@ -121,8 +121,8 @@ Real acceptance is parent-owned: pinned licensed English/Hindi/Hinglish samples,
 cache runtime and sampled memory, normalized word error with its limitations, plus current full regression.
 Tiny-model smoke behavior alone is not evidence of useful universal clipping quality or production readiness.
 
-- [ ] Implement and verify API/job/Studio capability integration using new adapters.
-- [ ] Prepare optional backend in an isolated environment only after disk/RAM checks. Existing installed environment
+- [x] Implement API/job/Studio capability integration and verify focused mocked tests; live acceptance remains open.
+- [x] Prepare optional backend in an isolated environment only after disk/RAM checks. Existing installed environment
   stays unchanged. Benchmark licensed short English/Hindi/Hinglish samples and record provenance and limitations.
 - [ ] Mark M1 complete only after actual support is verified; module presence or mocked ASR is insufficient.
 

@@ -57,3 +57,19 @@ failed; that is documented test scope, not the installation's new default. Free 
 normal processing; never delete user files to make a benchmark pass.
 
 Full worker/deployment/backup acceptance is tracked separately; these commands alone do not establish it.
+
+## Manual review after blocked automated launch
+
+Automatic approval review rejected the assistant's direct background review-server launch with the generic
+reason `blocked by policy`. No alternate launch mechanism was used. To allow a local UI review manually,
+run from this checkout in PowerShell:
+
+```powershell
+& .\tools\start-v2-review.ps1
+```
+
+The foreground launcher uses a fresh child under the separate review-data parent each time, preserving all
+old sessions/settings/jobs. It starts with an unavailable loopback AI stand-in; manually saving real AI
+settings during that session can enable real calls. Ctrl+C stops the review server. Syntax and pure path/
+preservation tests passed; actual launcher startup and browser checks are still unverified. This is not the
+installed application's restart command or a production deployment.
