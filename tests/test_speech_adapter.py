@@ -22,16 +22,29 @@ class SpeechTests(unittest.TestCase):
             with ctx.as_user('b'): speech.transcribe_audio(self.audio,r)
             self.assertEqual(f.call_count,2)
             self.assertEqual(x.to_dict()['words'][0]['w'],'hi')
+    def test_legacy_display_times_become_bounded_canonical_words(self):
+        display=[{'w':'one','s':.1,'e':.18},{'w':'two','s':.15,'e':.23},{'w':'end','s':.8,'e':1.32}]
+        with ctx.as_user('a'), patch('studio.transcribe.transcribe',return_value=display):
+            result=speech.transcribe_audio(self.audio,speech.TranscriptionRequest())
+            self.assertEqual(result.words[0]['e'],.15)
+            self.assertEqual(result.words[-1]['e'],1.)
+            self.assertEqual(display[-1]['e'],1.32)
+    def test_legacy_malformed_not_normalized_away(self):
+        for words in [[{'w':'bad','s':.8,'e':.1}], [{'w':'bad','s':0,'e':float('inf')}],
+                      [{'w':'bad','s':.5,'e':.6},{'w':'back','s':.2,'e':.3}]]:
+            with ctx.as_user('a'), patch('studio.transcribe.transcribe',return_value=words), self.assertRaises(ValueError):
+                speech.transcribe_audio(self.audio,speech.TranscriptionRequest())
     def test_bad_times_not_cached(self):
         with ctx.as_user('a'), patch('studio.transcribe.transcribe',return_value=[{'w':'x','s':0,'e':9}]):
             with self.assertRaises(ValueError): speech.transcribe_audio(self.audio,speech.TranscriptionRequest())
         self.assertFalse(speech._cache)
     def test_optional_lazy_unicode(self):
-        seg=NS(start=0,end=.8,text='hello duniya',words=[NS(start=0,end=.8,word='namaste')])
+        seg=NS(start=0,end=.8,text='hello duniya',words=[NS(start=0,end=.8,word='\u0928\u092e\u0938\u094d\u0924\u0947')])
         model=NS(transcribe=lambda *a,**k: (iter([seg]),NS(language='hi',language_probability=.9)))
         with ctx.as_user('a'), patch.object(speech,'_get_model',return_value=model):
             x=speech.transcribe_audio(self.audio,speech.TranscriptionRequest(provider='faster-whisper',language='hinglish'))
             self.assertEqual(x.language,'hi'); self.assertEqual(x.timing_quality,'word')
+            self.assertEqual(x.words[0]['w'],'\u0928\u092e\u0938\u094d\u0924\u0947')
     def test_cancellation_and_segment_only(self):
         def stop(): raise InterruptedError('cancel')
         with ctx.as_user('a'), self.assertRaises(InterruptedError):

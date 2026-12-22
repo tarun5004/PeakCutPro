@@ -117,6 +117,24 @@ def _bounds(start,end,duration,previous):
     return float(start),min(float(end),duration)
 
 
+def _canonical_legacy(words, duration):
+    # Legacy adds caption display holds (up to 600ms) and an 80ms minimum.
+    # Validate that representation first; only then remove holds crossing the
+    # next word or source boundary. Do not hide reversed/nonfinite timestamps.
+    words = copy.deepcopy(words)
+    previous_start = 0.
+    for row in words:
+        start, end = _bounds(row['s'], row['e'], duration + .61, previous_start)
+        if start > duration + .01:
+            raise ValueError('Legacy word starts beyond the source audio.')
+        row['s'], row['e'] = min(start, duration), end
+        previous_start = start
+    for index, row in enumerate(words):
+        next_start = words[index + 1]['s'] if index + 1 < len(words) else duration
+        row['e'] = min(row['e'], next_start, duration)
+    return words
+
+
 def _run(audio,request,progress,cancel):
     duration = len(audio)/16000
     if request.provider == 'legacy':
@@ -181,6 +199,8 @@ def transcribe_audio(pcm_16k_mono, request, on_progress=None, check_cancel=None)
             used = alternative.provider
         words,segments,lang,confidence,quality,model,revision,warnings = raw
         duration = len(audio)/16000
+        if used == 'legacy':
+            words = _canonical_legacy(words, duration)
         for rows in (words,segments):
             previous=0.
             for row in rows:
