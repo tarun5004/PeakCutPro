@@ -1,11 +1,15 @@
 """The speech machine starts fresh when the card's memory fills: right away when a request fails for lack of card
 memory, and when idle once the memory is nearly full. It holds no data, so a restart loses nothing."""
-import os, sys
+import os, sys, tempfile
+from unittest.mock import patch
+os.environ["PEAKCUT_DATA"] = tempfile.mkdtemp(prefix="pc-asr-worker-")
+os.environ.pop("PEAKCUT_MODELS", None)
+os.environ["PEAKCUT_ASR_LANGS"] = "en"
 os.environ["PEAKCUT_ASR_TOKEN"] = "t"
 sys.path.insert(0, ".")
 import numpy as np                                   # noqa: E402
 from fastapi.testclient import TestClient           # noqa: E402
-from studio import asr_worker, transcribe            # noqa: E402
+from studio import asr_worker, transcribe, fetch_model            # noqa: E402
 
 fails = []
 
@@ -20,6 +24,13 @@ asr_worker._restart = lambda why: restarts.append(why)
 c = TestClient(asr_worker.app)
 body = (np.zeros(16000, dtype="<i2")).tobytes()
 H = {"authorization": "Bearer t", "x-lens": "16000"}
+
+assert not fetch_model.ready("en"), "this test must start without installed models"
+r = c.post("/decode", content=body, headers=H)
+check("a missing model is refused before decoding", r.status_code, 409)
+# The decoder and GPU are stand-ins; readiness must describe that same fixture.
+readiness = patch.object(fetch_model, "ready", return_value=True)
+readiness.start()
 
 transcribe.decode_pieces = lambda pieces, lang=None: [(["hi"], [0.1]) for _ in pieces]
 asr_worker._card_share = lambda: 0.40
@@ -45,6 +56,8 @@ check("out of card memory: the caller is told to go elsewhere for now", r.status
 check("...and the machine starts fresh", len(restarts), 1)
 
 check("health shows how full the card is", "card_memory" in c.get("/healthz").json())
+
+readiness.stop()
 
 print("ALL PASSED" if not fails else f"{len(fails)} FAILED: {fails}")
 sys.exit(1 if fails else 0)
