@@ -104,3 +104,46 @@ environments, fixtures or models were deleted to make room. Capacity must be che
 No billable cloud/model service was used. Local wall time is not a cloud price or zero compute cost. Official
 dated pricing scenarios, actual token usage for representative workflows, rendering comparisons and complete
 ingest-to-export acceptance are still pending. They must not be inferred from these unit/smoke results.
+
+## Local V2 continuation
+
+The user started the isolated review server. The running M1 dashboard and Studio were opened in Edge.
+`/healthz`, `/app`, and `/api/processing/capabilities` returned 200. The intake Options panel accepted Lecture
+and Optional multilingual model and displayed Hindi and Hinglish. The empty Studio displayed its speech
+controls. This browser session predated the M2 and later Studio changes.
+
+| Verification | Evidence |
+|---|---|
+| Video workflow | `tests/test_v2_workflow.py` passed against synthetic H.264/AAC media. The fixture uses fake ASR and AI, with real media copy, FFmpeg clipping, editable source timestamps, metadata suggestions and a real 5.5s Studio export. Metadata regeneration left the clip bytes unchanged. |
+| Provider request limits | Five AI tests, including strict capped requests for mocked Gemini, OpenAI and Anthropic transports, passed. |
+| Studio | 34 editor tests, 12 route tests and seven Node UI tests passed. Studio route/media fixtures ran with the test-only 1.5GB disk reserve. |
+| SQLite copy | One WAL-aware backup and fresh restore check passed. It verified committed rows, integrity checks and rejection of overwrite. |
+| Deployment | `docker compose -p peakcut-local-review -f deploy/compose.local.yml config --quiet` passed. Container image build and startup remained unverified due available disk capacity. Workflow YAML parsed locally. |
+
+The first continuation runner exited 1. The two new unit groups used direct Python file paths without a
+package import path, the Arabic group still expected silent conversion of explicit unknown input to English,
+and the CPU monitor saw sustained load after the stress workers finished. The unit groups were corrected to
+use unittest discovery and the older speech assertion now checks rejection. The repeat run started at
+ce7e251 and finished with exit0 and **80 groups passed**, including the CPU-load group. The narrow Studio
+admission allowlist landed while that run was active, so the repeat is not final-revision coverage for
+every group. The updated Studio routes passed independently. The run used the explicit test-only 1.5GB
+reserve. The 3GB production disk reserve was never lowered.
+
+An OSV scan on 2026-12-22 UTC checked 25 pinned and resolved public dependency/version pairs in the
+isolated evaluation environment. It returned one match for Pillow 13.0.0. The advisory concerns
+`ImageMath`, which is absent from the application's image call sites. No fixed release was listed at
+the time of the check. Keep this issue open for the next dependency review.
+[GitHub advisory](https://github.com/advisories/GHSA-rr9w-vmjp-9cg9) · [PyPI release](https://pypi.org/project/pillow/)
+
+### Synthetic visual sampling timings
+
+On a generated 12-second, 640×360, 24-fps test pattern, three local runs gave median wall times of
+2.138s for the existing full-frame motion map and 1.190s for the new one-frame-per-second grayscale
+sampler. The full method returned six buckets and the sampler returned eleven differences. This small
+comparison ran during regression activity and measures sampling cost only. Fast scene changes can be
+missed by sparse sampling, and no clip-quality or end-to-end speed claim follows from this measurement.
+
+See [dated cost scenarios](../deployment/COST_ANALYSIS.md) for deployment estimates. The V2 job record
+tracks audio extraction time, transcript wait time, render wall times, and successful candidate request
+and token totals. Audio/video quality, cumulative cloud usage and actual network billing remain separate
+acceptance work.

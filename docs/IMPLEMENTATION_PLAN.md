@@ -35,11 +35,11 @@ integrations. Optional new ASR/storage adapters must remain optional and be benc
 | Milestone | Phase coverage | Current state | Acceptance |
 |---|---|---|---|
 | M0 | 0,1; design for2,3 | Audit complete; known constraints recorded | Baseline/resource/lifecycle/source matrix and LLD committed42312ae; regression capacity exceptions documented |
-| M1 | 5,6 | Implementation reviewed; acceptance open | Profiles/adapter/jobs/Studio controls integrated; focused tests pass; poor Hindi/Hinglish quality and live/final full validation remain open |
-| M2 | 7,9,12 | Pending | Staged candidates, content-aware scoring/context checks, three grounded metadata alternatives |
-| M3 | 8,10,16 | Pending | Owner-safe cache/budgets/dedup; media efficiency; measured usage and dated cost estimates |
-| M4 | 2,3,4,11,14,17 | Pending | Durable ownership/checkpoints, worker entrypoint, storage/security, tested deployment/rollback |
-| M5 | 13,15,18 | Pending | Studio integration, rights controls, representative evaluation and verified complete workflow |
+| M1 | 5,6 | Live controls checked; quality open | Actual dashboard and Studio shell on port8766. Selected lecture and multilingual provider in the browser. Hindi/Hinglish benchmark quality remains inadequate. |
+| M2 | 7,9,12 | Local implementation verified with fixtures | Staged shortlist, optional image evidence, transcript-bound ranking and three reviewable title alternatives. Real semantic quality and cross-block reranking remain open. |
+| M3 | 8,10,16 | Partial | Bounded provider requests, durable candidate decisions, job timings and dated cost estimates. Broader quotas, durable transcript reuse and a measured encoding comparison remain open. |
+| M4 | 2,3,4,11,14,17 | Partial | Candidate checkpoint guards, media admission, local Compose, readiness and SQLite recovery tooling. Independent worker, shared leases, object storage and container smoke remain open. |
+| M5 | 13,15,18 | Local workflow verified with fixtures | Studio job submission, permission confirmation, source-based edits and real export exercised with fake provider/ASR responses. Real category and live browser acceptance remain open. |
 
 ## Phase acceptance ledger
 
@@ -47,23 +47,23 @@ integrations. Optional new ASR/storage adapters must remain optional and be benc
 |---|---|---|---|
 | 0 | Repository autopsy | Audited | docs/audit/BASELINE_AUDIT.md; actual baseline failures/resource observations preserved |
 | 1 | Upstream source audit | Audited; selected ports tested | Pinned e1813d8f source matrix in docs/audit/UPSTREAM_SYNC.md; deferred imports explicit; no ancestry imported |
-| 2 | Cost-first architecture | Pending | Existing module map, boundaries, worker/API contracts |
-| 3 | Three deployment profiles | Pending | Local, single-server and on-demand settings/config validation |
-| 4 | Durable jobs | Pending | Atomic claim/lease/checkpoint/idempotency/crash/cancel regressions |
+| 2 | Cost-first architecture | Partial | Existing monolith preserved. Bounded analysis separated into a module. Independent general worker remains open. |
+| 3 | Three deployment profiles | Partial | Local non-root Compose validates. Existing single-server documented. On-demand worker and storage integration pending. |
+| 4 | Durable jobs | Partial | Versioned candidate checkpoints, request intent and bounded reserve. Atomic job claim, shared leases, stage manifests and recovery beyond candidate decisions still pending. |
 | 5 | Universal profiles | Implemented; category acceptance open | Nine strategies, job snapshots, nongaming prompts and controls; mocked integration verified, real category clipping quality unverified |
 | 6 | Multilingual ASR | Implemented experimental path; quality acceptance open | Reviewed adapter and caller integration; real tiny/base explicit/auto observations show inadequate Hindi/Hinglish output |
-| 7 | Staged multimodal candidates | Pending | Cheap signals, filtering, selected-frame use and reranking |
-| 8 | Inference efficiency | Pending | Routing/cache/version keys/budget/dedup/token tracking tests |
-| 9 | Content-aware scoring | Pending | Weighted scores, context/boundary/duplicate validation |
-| 10 | Media optimization | Pending | Audit FFmpeg calls and benchmark compatible optimizations |
+| 7 | Staged multimodal candidates | Local fixture verified | Bounded clip evidence, real luma samples and JPEG extraction, one bounded simulated model batch. |
+| 8 | Inference efficiency | Partial | Checkpoint reuse, candidate request allowance and provider output caps. Daily/monthly limits and broader cache and routing acceptance pending. |
+| 9 | Content-aware scoring | Local fixture verified | Profile weights, available-evidence components, immutable spans and deduplication inside a block. Cross-block global ranking and representative quality pending. |
+| 10 | Media optimization | Partial | One audio extraction per run and low-resolution analysis samples. Across-restart ingest reuse and video performance comparison pending. |
 | 11 | Storage | Pending | Local/optional object adapter, quotas, safe retention and access |
-| 12 | YouTube metadata | Pending | Three titles/recommendation/description/tags/rationale; no re-render |
-| 13 | Studio | Pending | Ingest -> generate -> editable clips; profiles/language/scores/progress |
-| 14 | Security | In progress | Pillow13/Python3.11 floor96cc2cb; full ownership/URL/subprocess/deployment audit still pending |
-| 15 | Rights/publishing | Pending | Authorized inputs; user review; no legal-clearance claims |
-| 16 | Cost visibility | Pending | Measured usage, explicit estimates, official dated pricing/scenarios |
-| 17 | Deployment | Pending | Container/config/smoke/health/readiness/migration/backup/rollback |
-| 18 | Evaluation | Pending | Licensed fixtures, regression/failure/restart/concurrency/media comparisons |
+| 12 | YouTube metadata | Local fixture verified | On-demand bundle requires three grounded suggestions and explicit selection, with no video rewrite. Automatic bundles for every clip and real language-quality evaluation remain open. |
+| 13 | Studio | Local fixture verified | URL routing, owned upload queue, profile/language controls, original-trim import and real export. New live browser flow pending. |
+| 14 | Security | Partial | Pillow13, explicit URL admission, direct-media subprocess constraints, ownership checks and non-root local container target. Downloader egress and complete production audit pending. |
+| 15 | Rights/publishing | Partial | Permission confirmation gates the new Studio flow. Existing publishing controls remain in place. Broader rights review pending. |
+| 16 | Cost visibility | Partial | Candidate tokens/requests and timing measurements plus priced monthly scenarios. GPU/network usage and shared monetary guardrails pending. |
+| 17 | Deployment | Partial | Readiness, validated local Compose configuration, CI workflow and independently tested SQLite copy. Container startup, remote CI and complete restore rehearsal pending. |
+| 18 | Evaluation | Partial | Synthetic video through real FFmpeg and Studio with fake providers; real licensed ASR separately. Representative category and paid-model quality remain open. |
 
 ## Review focus
 
@@ -83,7 +83,7 @@ become a claim of legal clearance. Cleanup must preserve source media and all ac
 Do not infer completion from code presence. Full milestone tasks are expanded after the M0 audit identifies the
 existing interfaces and exact gaps; pending work remains pending until its own evidence is recorded.
 
-## Current handoff boundary
+## Prior handoff before the manual review launch
 
 M0 audit/source review is recorded. M1 implementation16ab22f/e7c74f6 and helper commits passed scoped
 reviews; final branch review found one manual-launcher isolation issue, fixed/reviewed in f0d70b7. Fresh
@@ -105,3 +105,14 @@ real calls. Do not relabel this launcher as a normal production deployment or by
 Keep the queued legacy Studio model-identity limit, dropped Studio auto diagnostics and stat-based identity
 limitations visible in the evaluation report before claiming immutable-model execution. Recognition cache
 is process-local, not durable restart recovery. No paid test, cloud resource or push was performed.
+
+## Continuation after the manual review server started
+
+The earlier browser-start blocker cleared after the user manually launched the review server. In a separate
+browser session the app rendered, the intake Options panel allowed selecting Lecture and Optional multilingual
+model, and Studio showed its speech controls. `/healthz`, `/app` and the capabilities endpoint returned 200.
+This live session was started before the later commits, so it verifies the M1 controls only.
+
+The local V2 end-to-end test exercised upload, controlled ASR, scoring, actual FFmpeg clip output, metadata
+regeneration without bytes changing, source-timestamp Studio import, and real Studio export. Recognition and
+provider judgments in that workflow were fixtures. See the evaluation record and changelog for commit IDs.

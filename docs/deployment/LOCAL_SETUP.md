@@ -58,6 +58,15 @@ normal processing; never delete user files to make a benchmark pass.
 
 Full worker/deployment/backup acceptance is tracked separately; these commands alone do not establish it.
 
+For a local V2 clip job, use Studio's **Find clips with AI** section. Supply a supported video link or use
+the project's uploaded video. Choose the content type and spoken language, confirm permission to use the
+media, and generate. Open a completed clip to edit it. When the original source is available, Studio imports
+that source with the clip's trim and editable transcript. Request new title choices from the clip's post editor.
+
+The default candidate request allowance is 24 per job. Set `PEAKCUT_ANALYSIS_FRAMES=1` only when the
+selected model accepts images and you want selected frames included in its analysis. Some URL jobs
+process short sections without a complete local source, so this path may use transcript evidence alone.
+
 ## Manual review after blocked automated launch
 
 Automatic approval review rejected the assistant's direct background review-server launch with the generic

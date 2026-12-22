@@ -1,6 +1,7 @@
 # Durable job lifecycle
 
-Status: planned additive V2 contract; current jobs still use JSON/in-process queues as documented in the audit.
+Current video jobs use JSON and in-process queues. V2 candidate judgment now keeps its own versioned
+checkpoint per job and transcript block. The shared-worker contracts below are still planned.
 
 States/stages: queued -> downloading -> transcribing -> classifying -> analyzing -> ranking -> rendering ->
 generating_metadata -> completed. Failed/cancelled are terminal attempts; an explicit retry keeps completed,
@@ -22,6 +23,17 @@ these defaults need crash/timeout tests and may be configured. Local SQLite tran
 one low-concurrency node; independently scaled workers require an appropriate external transactional store.
 
 ## Checkpoints and recovery
+
+The implemented candidate checkpoint lives in the owned job directory. Before the capped model request it
+reserves a job-specific budget slot and records intent. Once validated results are written, recovery can
+reuse them when the input, strategy, prompt and model settings match. A pending intent without a final
+result stops automatic replay. A process interruption may still repeat ingest, transcription or rendering
+under legacy recovery.
+
+The intent creation uses exclusive file creation for the block. Job budget reservation is coordinated
+inside the application process. The implementation relies on the current single scheduler topology.
+Cross-worker allocation and fencing need a transactional store before multiple processing instances share
+the same queue. Keep candidate checkpoints with the media and job JSON in backups.
 
 Persist validated probe/source, normalized audio, transcript blocks, classification/profile snapshot, candidate
 analysis/ranking, each render and metadata. Reuse only when owner/content/config/model/prompt/stage versions and

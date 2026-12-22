@@ -51,3 +51,23 @@ New C:\pcstudio\.venv installation exit0/pipcheckclean: Pillow13/faster-whisper1
 ## Reviewed partial M1 handoff
 
 16ab22f integration reviewed; e7c74f6 fixes propagatecancellationthroughrefinement/render andremoveforcedgamingeventlistinnongamingprompts. Scopedrereviewapprovedboth. Parentfrozennewenvchecks8profiles/15speech/12processing/9StudioroutesPASS; indexinlineJSsyntaxPASS. FullbranchreviewfoundreusedreviewAIsettingscouldoverridefakeprovider; f0d70b7 createsfreshemptychildperlaunch,preservesolddata, andnarrowswarning. ParentnonlaunchPSregressionPASS; scopedrereviewapproved. DirectStart-Processreviewserverlaunchwasautomaticallyrejected 'blockedbypolicy'; noalternativelaunchattempt. Concreteuserstep tools/start-v2-review.ps1 isprepared/syntax/isolationchecked, notexecuted. LiveUI/finalfullworkflow/HindiqualitystillOPEN; M2-M5NOTimplemented. Source spec, tracker, evidenceandpersistentnotesarethecontinuationsourceoftruth.
+
+## Manual review and local V2 continuation
+
+- The user's review server responded on port8766. Edge rendered PeakCutPro and Studio, and the intake
+  Options panel accepted Lecture and Optional multilingual model. The capabilities JSON showed the pinned
+  Tiny model prepared and neither legacy local model in the fixture. The live server used the earlier M1
+  application process.
+- 376fbfa and 1c8205a added and integrated bounded candidates, scoring, paid-stage intent and three
+  metadata options. 1702903 capped provider output and made a capped request skip compatibility retries.
+  79a8439 added Studio generation, original-timeline import and the real-FFmpeg synthetic workflow.
+  efc6465 limited the Studio admission fields to clip processing settings, and the 12 focused routes passed.
+- 26a100c added the local non-root Compose configuration and readiness probes. Compose validation passed.
+  c5f3880 added SQLite backup validation including committed WAL data and protected existing files from
+  overwrite. No cloud resource or container startup was performed.
+- ce7e251 documents deployment and cost assumptions checked against public current pricing sources.
+  Visual timing, fixture results, dependency scan and verification scope are in the evaluation report.
+  No installed checkout, production data, or GitHub branch was updated during this continuation.
+- The repeated runner exited0 with 80 groups, using the isolated Python3.12 environment and the
+  explicit temporary fixture reserve of 1.5GB. It started at ce7e251 and the narrow Studio options
+  allowlist landed during the run. The updated allowlist was also verified by a separate 12-route pass.
