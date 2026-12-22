@@ -1,0 +1,300 @@
+{
+  "version": 1,
+  "profiles": {
+    "gaming": {
+      "label": "Gaming and streaming",
+      "selection": "Select decisive plays, recoveries and earned reactions.",
+      "context": "Keep the setup, game state and outcome together.",
+      "instructions": "Use accurate game terminology only when the source supports it.",
+      "metadata": "Describe the actual play without invented achievements.",
+      "signals": {
+        "audio": "Commentary reactions with intelligible speech.",
+        "visual": "Gameplay outcome and relevant on-screen state."
+      },
+      "keywords": [
+        "gameplay",
+        "killstreak",
+        "boss fight",
+        "speedrun",
+        "respawn",
+        "गेमप्ले"
+      ],
+      "weights": {
+        "hook": 2,
+        "relevance": 2,
+        "context": 2,
+        "clarity": 1,
+        "value": 2,
+        "audio": 1,
+        "visual": 2,
+        "boundary": 2
+      },
+      "duration": {
+        "min": 15,
+        "max": 60
+      }
+    },
+    "podcast": {
+      "label": "Podcasts and interviews",
+      "selection": "Select a complete insight, story or thoughtful exchange.",
+      "context": "Keep the question and qualifications needed to understand the answer.",
+      "instructions": "Identify turns without fabricating speaker identities.",
+      "metadata": "Write an accurate topic-led title without sensational claims.",
+      "signals": {
+        "audio": "Clear speaker turns and expressive speech.",
+        "visual": "Speaker framing and natural turn changes."
+      },
+      "keywords": [
+        "podcast",
+        "interview",
+        "guest episode",
+        "host conversation",
+        "साक्षात्कार"
+      ],
+      "weights": {
+        "hook": 2,
+        "relevance": 2,
+        "context": 3,
+        "clarity": 3,
+        "value": 3,
+        "audio": 2,
+        "visual": 1,
+        "boundary": 2
+      },
+      "duration": {
+        "min": 30,
+        "max": 90
+      }
+    },
+    "lecture": {
+      "label": "Lectures and tutorials",
+      "selection": "Select one understandable explanation or worked example.",
+      "context": "Include definitions, assumptions and the result.",
+      "instructions": "Preserve the reasoning and required prerequisites.",
+      "metadata": "Name the concept and learning outcome accurately.",
+      "signals": {
+        "audio": "Intelligible explanation with limited silence.",
+        "visual": "Readable demonstrations, slides and diagrams."
+      },
+      "keywords": [
+        "lecture",
+        "tutorial",
+        "lesson",
+        "worked example",
+        "व्याख्यान",
+        "पाठ"
+      ],
+      "weights": {
+        "hook": 1,
+        "relevance": 3,
+        "context": 3,
+        "clarity": 3,
+        "value": 3,
+        "audio": 2,
+        "visual": 2,
+        "boundary": 3
+      },
+      "duration": {
+        "min": 30,
+        "max": 120
+      }
+    },
+    "spiritual": {
+      "label": "Spiritual discourse and pravachan",
+      "selection": "Select a complete reflection or teaching.",
+      "context": "Retain cultural context, attribution and qualifications.",
+      "instructions": "Preserve respectful tone and the original teaching.",
+      "metadata": "Use faithful titles without invented promises or claims.",
+      "signals": {
+        "audio": "Clear discourse and meaningful pauses.",
+        "visual": "Stable speaker framing and relevant context."
+      },
+      "keywords": [
+        "pravachan",
+        "satsang",
+        "gita",
+        "meditation discourse",
+        "प्रवचन",
+        "सत्संग",
+        "ध्यान"
+      ],
+      "weights": {
+        "hook": 1,
+        "relevance": 3,
+        "context": 3,
+        "clarity": 3,
+        "value": 3,
+        "audio": 2,
+        "visual": 1,
+        "boundary": 3
+      },
+      "duration": {
+        "min": 30,
+        "max": 120
+      }
+    },
+    "music": {
+      "label": "Bhajan, kirtan and music",
+      "selection": "Select a coherent musical phrase, refrain or performance passage.",
+      "context": "Keep phrase resolution and relevant attribution.",
+      "instructions": "Avoid cutting through musical phrases or misidentifying performers.",
+      "metadata": "Describe the performance; do not invent lyrics or rights clearance.",
+      "signals": {
+        "audio": "Melody, rhythm, vocals and phrase endings.",
+        "visual": "Performance and instrument visibility."
+      },
+      "keywords": [
+        "bhajan",
+        "kirtan",
+        "sangeet",
+        "music performance",
+        "concert",
+        "भजन",
+        "कीर्तन",
+        "संगीत"
+      ],
+      "weights": {
+        "hook": 2,
+        "relevance": 2,
+        "context": 2,
+        "clarity": 2,
+        "value": 2,
+        "audio": 3,
+        "visual": 2,
+        "boundary": 3
+      },
+      "duration": {
+        "min": 20,
+        "max": 90
+      }
+    },
+    "sports": {
+      "label": "Sports",
+      "selection": "Select a decisive sporting sequence and its outcome.",
+      "context": "Include enough lead-in to explain the play and score context.",
+      "instructions": "Keep action continuous when continuity explains the outcome.",
+      "metadata": "Name only teams, players and results established by the source.",
+      "signals": {
+        "audio": "Commentary and crowd reaction without masking speech.",
+        "visual": "Action visibility and complete play boundaries."
+      },
+      "keywords": [
+        "cricket",
+        "wicket",
+        "stadium",
+        "football match",
+        "goal scored",
+        "tournament",
+        "क्रिकेट",
+        "मैच"
+      ],
+      "weights": {
+        "hook": 2,
+        "relevance": 2,
+        "context": 3,
+        "clarity": 2,
+        "value": 2,
+        "audio": 2,
+        "visual": 3,
+        "boundary": 3
+      },
+      "duration": {
+        "min": 15,
+        "max": 60
+      }
+    },
+    "entertainment": {
+      "label": "Entertainment",
+      "selection": "Select a complete joke, reveal or engaging scene.",
+      "context": "Keep the setup and payoff together.",
+      "instructions": "Preserve intended tone without changing participant meaning.",
+      "metadata": "Describe the actual scene without fabricated drama.",
+      "signals": {
+        "audio": "Dialogue clarity, timing and reactions.",
+        "visual": "Expressions and scene continuity."
+      },
+      "keywords": [
+        "comedy",
+        "standup",
+        "sketch",
+        "punchline",
+        "sitcom",
+        "कॉमेडी"
+      ],
+      "weights": {
+        "hook": 3,
+        "relevance": 2,
+        "context": 3,
+        "clarity": 2,
+        "value": 3,
+        "audio": 2,
+        "visual": 2,
+        "boundary": 3
+      },
+      "duration": {
+        "min": 15,
+        "max": 75
+      }
+    },
+    "news": {
+      "label": "News and documentaries",
+      "selection": "Select a factual explanation or clearly attributed development.",
+      "context": "Keep dates, sources, uncertainty and relevant qualifications.",
+      "instructions": "Separate reported claims from confirmed facts.",
+      "metadata": "Use precise attributed headlines without misleading certainty.",
+      "signals": {
+        "audio": "Clear narration and identifiable quotations.",
+        "visual": "Relevant evidence, labels and source context."
+      },
+      "keywords": [
+        "news bulletin",
+        "breaking news",
+        "documentary",
+        "reporter",
+        "headlines",
+        "समाचार",
+        "खबर"
+      ],
+      "weights": {
+        "hook": 1,
+        "relevance": 3,
+        "context": 3,
+        "clarity": 3,
+        "value": 3,
+        "audio": 2,
+        "visual": 2,
+        "boundary": 3
+      },
+      "duration": {
+        "min": 30,
+        "max": 120
+      }
+    },
+    "general": {
+      "label": "General and unknown",
+      "selection": "Select a coherent self-contained moment.",
+      "context": "Keep the setup, qualifications and outcome needed for understanding.",
+      "instructions": "Preserve meaning and avoid assumptions about the content category.",
+      "metadata": "Use neutral source-grounded titles; do not force category tags or emoji.",
+      "signals": {
+        "audio": "Clear speech and useful sound.",
+        "visual": "Readable relevant visuals and natural boundaries."
+      },
+      "keywords": [],
+      "weights": {
+        "hook": 2,
+        "relevance": 3,
+        "context": 3,
+        "clarity": 3,
+        "value": 3,
+        "audio": 2,
+        "visual": 2,
+        "boundary": 3
+      },
+      "duration": {
+        "min": 20,
+        "max": 90
+      }
+    }
+  }
+}
