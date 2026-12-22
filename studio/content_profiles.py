@@ -104,8 +104,9 @@ def classify(title, transcript='', *, threshold=.65):
     for identifier, profile in registry().items():
         if identifier == 'general':
             continue
-        evidence = [word for word in profile['keywords']
-                    if re.search(r'(?<!\w)' + re.escape(word.casefold()) + r'(?!\w)', text)]
+        keywords = dict.fromkeys(word.casefold() for word in profile['keywords'])
+        evidence = [word for word in keywords
+                    if re.search(r'(?<!\w)' + re.escape(word) + r'(?!\w)', text)]
         ranked.append({'id': identifier, 'score': len(evidence), 'evidence': evidence})
     ranked.sort(key=lambda item: -item['score'])
     best = ranked[0]

@@ -41,6 +41,16 @@ class ContentProfilesTests(unittest.TestCase):
         self.assertEqual(cp.classify('sportscaster gamingly')['resolved'], 'general')
         self.assertEqual(cp.classify('cricket')['resolved'], 'general')
 
+    def test_duplicate_keywords_are_one_distinct_signal(self):
+        for keywords in (['lecture', 'lecture'], ['lecture', 'LECTURE', 'Lecture']):
+            profiles = cp.registry()
+            profiles['lecture']['keywords'] = keywords
+            with patch.object(cp, 'registry', return_value=profiles):
+                result = cp.classify('lecture')
+            self.assertEqual(result['resolved'], 'general')
+            self.assertLess(result['confidence'], .65)
+            self.assertEqual(result['evidence'], ['lecture'])
+
     def test_weights_and_overrides(self):
         keys = cp.registry()['general']['weights']
         for bad in (-1, float('nan'), float('inf'), True):
