@@ -42,7 +42,7 @@ def _quiet(fn):
 app = FastAPI(title="PeakCutPro", docs_url=None, redoc_url=None, openapi_url=None)
 app.include_router(editor_api.router)
 WEB = config.ROOT / "web"
-OPEN = ("/api/auth/", "/pub/", "/api/public", "/auth/google/", "/auth/verify", "/brand/", "/assets/", "/webhooks/meta/", "/healthz", "/favicon.ico", "/robots.txt", "/sitemap.xml")
+OPEN = ("/api/auth/", "/pub/", "/api/public", "/auth/google/", "/auth/verify", "/brand/", "/assets/", "/webhooks/meta/", "/healthz", "/readyz", "/favicon.ico", "/robots.txt", "/sitemap.xml")
 PAGES = {"/": "landing.html", "/login": "auth.html", "/signup": "auth.html", "/reset": "reset.html",
          "/privacy": "legal.html", "/terms": "legal.html", "/acceptable-use": "legal.html",
          "/data-deletion": "legal.html"}
@@ -605,6 +605,27 @@ def healthz(request: Request):
         return {"ok": True, "live": len(live.active()), "videos": len(busy), "studio": _studio_busy(),
                 "clips_waiting": sum(1 for j in jobs.all_jobs() for k in j.get("clips", []) if k.get("status") in ("queued", "rendering"))}
     return {"ok": True}
+
+
+@app.get("/readyz")
+def readyz():
+    try:
+        with db.engine.connect() as connection:
+            connection.execute(sa.text("select 1"))
+        checks = {
+            "database": True,
+            "media_tools": not _tools.missing(),
+            "storage": (os.access(config.USERS_DIR, os.W_OK)
+                        and shutil.disk_usage(config.USERS_DIR).free >= load.MIN_FREE_DISK_GB * 1e9),
+        }
+    except (OSError, sa.exc.SQLAlchemyError):
+        return JSONResponse({"ok": False}, status_code=503)
+    # Processing is a separate capability: the editor can be used without ASR or a paid provider.
+    checks["local_english_model"] = transcribe.model_ready()
+    checks["remote_speech_configured"] = bool(transcribe.REMOTE)
+    checks["ai_configured"] = config.ai_ready()
+    ok = all(checks[key] for key in ("database", "media_tools", "storage"))
+    return JSONResponse({"ok": ok, **checks}, status_code=200 if ok else 503)
 
 
 @app.get("/brand/{name}")

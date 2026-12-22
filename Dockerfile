@@ -1,5 +1,5 @@
 # PeakCut: one image with the web server, the clip pipeline and ffmpeg.
-FROM python:3.11-slim
+FROM python:3.11-slim AS app
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ffmpeg ca-certificates bzip2 fonts-noto-core fonts-noto-cjk fonts-noto-color-emoji \
@@ -23,3 +23,13 @@ EXPOSE 8765
 HEALTHCHECK --interval=30s --timeout=5s --start-period=120s CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8765/healthz', timeout=4)"
 # the first start downloads the speech model into /data/models by itself (about 480 MB)
 CMD ["python", "-m", "studio.server"]
+
+# Opt in with a new volume or a volume already writable by UID 10001.
+FROM app AS nonroot
+RUN groupadd --gid 10001 peakcut \
+ && useradd --uid 10001 --gid 10001 --home-dir /data --no-create-home peakcut \
+ && install -d -o peakcut -g peakcut /data
+USER peakcut
+
+# Keep the existing Compose volume ownership contract.
+FROM app AS compatibility

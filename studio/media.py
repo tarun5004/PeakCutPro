@@ -105,12 +105,19 @@ def note_refusal(url: str, err) -> bool:
 def site_allowed(url: str) -> bool:
     """Links are fetched by the server, so only known video sites are accepted (never arbitrary addresses)."""
     from urllib.parse import urlparse
+    value = url.strip()
+    if "\\" in value or any(ord(char) < 32 or ord(char) == 127 for char in value):
+        return False
     try:
-        u = urlparse(url.strip())
+        u = urlparse(value)
+        port = u.port
     except ValueError:
         return False
     host = (u.hostname or "").lower()
-    return u.scheme in ("http", "https") and any(host == s or host.endswith("." + s) for s in config.ALLOWED_SITES)
+    default_port = {"http": 80, "https": 443}.get(u.scheme)
+    return (default_port is not None and port in (None, default_port)
+            and u.username is None and u.password is None
+            and any(host == s or host.endswith("." + s) for s in config.ALLOWED_SITES))
 
 
 def run(cmd, cwd=None, timeout=3600):
@@ -368,8 +375,13 @@ def find_offset(full: np.ndarray, part: np.ndarray, expected: float, search=20.0
     return (a0 + int(np.argmax(corr))) / 16000
 
 
+LOCAL_MEDIA_INPUT = ["-protocol_whitelist", "file,pipe", "-format_whitelist",
+                     "mov,matroska,webm,avi,mpegts,mpeg,ogg,aac,mp3,wav,flac,flv"]
+
+
 def probe(path: Path) -> dict:
-    out = run(["ffprobe", "-v", "error", "-print_format", "json", "-show_format", "-show_streams", str(path)])
+    out = run(["ffprobe", "-v", "error", *LOCAL_MEDIA_INPUT, "-print_format", "json", "-show_format",
+               "-show_streams", str(Path(path).resolve())], timeout=40)
     data = json.loads(out)
     v = next((s for s in data["streams"] if s["codec_type"] == "video"), None)
     if not v:
@@ -388,7 +400,8 @@ def probe(path: Path) -> dict:
 def extract_audio(src: Path, wav: Path):
     # first_pts=0 pads any gap before the audio starts, so second 0 of the wav is second 0 of the file
     # -t: never more audio than the longest video allowed, whatever the file claims about itself
-    run(["ffmpeg", "-y", "-v", "error", "-i", str(src), "-vn", "-ac", "1", "-ar", "16000", "-t", str(int(config.MAX_VIDEO_HOURS * 3600) + 60),
+    run(["ffmpeg", "-y", "-v", "error", "-nostdin", *LOCAL_MEDIA_INPUT, "-i", str(Path(src).resolve()),
+         "-vn", "-ac", "1", "-ar", "16000", "-t", str(int(config.MAX_VIDEO_HOURS * 3600) + 60),
          "-af", "aresample=async=1:first_pts=0", "-c:a", "pcm_s16le", str(wav)])
 
 

@@ -1,0 +1,23 @@
+services:
+  app:
+    build:
+      context: ..
+      target: nonroot
+    image: peakcut-local:review
+    ports:
+      - "127.0.0.1:${PEAKCUT_LOCAL_PORT:-8767}:8765"
+    environment:
+      PEAKCUT_PUBLIC_URL: http://127.0.0.1:${PEAKCUT_LOCAL_PORT:-8767}
+      PEAKCUT_TRUST_PROXY: "0"
+      PEAKCUT_ACCOUNTS: "0"
+      PEAKCUT_UPDATE_CHECK: "0"
+      DATABASE_URL: ""
+    volumes:
+      - local_data:/data
+    mem_limit: ${PEAKCUT_LOCAL_MEMORY:-4g}
+    cpus: ${PEAKCUT_LOCAL_CPUS:-2}
+    security_opt:
+      - no-new-privileges:true
+    stop_grace_period: 30s
+volumes:
+  local_data:

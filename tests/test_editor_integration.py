@@ -18,6 +18,32 @@ from studio import db, server
 
 
 class TestStudioIntegration(unittest.TestCase):
+    def test_readiness_reports_disk_admission_independently_of_health(self):
+        with patch.object(server.shutil, "disk_usage", return_value=type("Disk", (), {"free": 1})()):
+            blocked = self.client.get("/readyz")
+        self.assertEqual(blocked.status_code, 503, blocked.text)
+        self.assertFalse(blocked.json()["storage"])
+        self.assertEqual(self.client.get("/healthz").status_code, 200)
+
+    def test_clip_generation_requires_rights_and_routes_owned_url_options(self):
+        payload = {"url": "https://www.youtube.com/watch?v=example1234",
+                   "options": {"content_profile": "lecture"}}
+        with patch.object(server, "create_from_link", return_value={"id": "queued123"}) as queue:
+            refused = self.client.post("/api/studio/clip-jobs", json=payload)
+            self.assertEqual(refused.status_code, 400)
+            queue.assert_not_called()
+            accepted = self.client.post("/api/studio/clip-jobs", json={**payload, "authorized": True})
+        self.assertEqual(accepted.status_code, 200, accepted.text)
+        queue.assert_called_once_with(payload)
+
+    def test_clip_generation_unknown_project_is_not_queued(self):
+        with patch.object(server.jobs, "enqueue") as queue:
+            response = self.client.post("/api/studio/clip-jobs", json={
+                "project_id": "0" * 32, "asset_id": "1" * 32, "authorized": True,
+            })
+        self.assertEqual(response.status_code, 404, response.text)
+        queue.assert_not_called()
+
     @classmethod
     def setUpClass(cls):
         db.init()

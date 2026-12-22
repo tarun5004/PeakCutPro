@@ -1,9 +1,15 @@
-.env
-secrets
-data
-.claude
-.git
-tests
+# Only ship files used by the app and GPU ASR Dockerfiles.
+*
+!Dockerfile
+!requirements.txt
+!deploy/
+!deploy/gpu/
+!deploy/gpu/Dockerfile
+!studio/
+!studio/**
+!web/
+!web/**
 **/__pycache__
-*.bat
-*.md
+**/.env*
+**/*.sqlite*
+**/*.db*
