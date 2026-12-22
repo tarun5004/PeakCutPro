@@ -340,7 +340,8 @@ def explain(e, about: str = "") -> str:
                                      r"frequency_penalty|presence_penalty|thinking)\b", low))
     # Keep explicit model retirement advice even when another clause mentions a setting.
     explicit_model = bool(re.search(r"\b(?:deprecated|retired|discontinued)\s+model\b|"
-                                    r"\bmodel\s+[^;\n]{0,100}?\b(?:retired|deprecated|discontinued|no longer available)\b", low))
+                                    r"\bmodel(?:\s+[\w./:-]+)?\s+(?:(?:is|was|has been)\s+)?"
+                                    r"(?:retired|deprecated|discontinued|no longer available)\b", low))
     retirement = any(word in low for word in ("no longer available", "deprecated", "retired", "discontinued"))
     if retirement and (not refused_setting or explicit_model):
         return f"{service} has retired \"{name}\" (or it isn't available to new keys). Open the AI page, press Find models and pick a newer model."

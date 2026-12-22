@@ -1,4 +1,6 @@
 """Isolated compatibility contracts; no downloads or provider requests."""
+import ast
+import os
 import hashlib
 import io
 import ssl
@@ -13,6 +15,27 @@ from studio import ai, fetch_model, media
 
 
 class Compatibility(unittest.TestCase):
+    def test_asr_fixture_overrides_external_model_paths(self):
+        # Run only the fixture prelude and real dotenv loader against a controlled file.
+        # Never import a copied config module or read the checkout's .env.
+        fixture = Path("tests/test_asr_worker.py").read_text(encoding="utf-8").split("sys.path.insert", 1)[0]
+        tree = ast.parse(Path("studio/config.py").read_text(encoding="utf-8"))
+        loader = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "_load_dotenv")
+        module = ast.Module(body=[loader], type_ignores=[])
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            external = root / "external-models"
+            (root / ".env").write_text(f"PEAKCUT_MODELS={external}\n", encoding="utf-8")
+            local = root / "fixture"
+            with patch.dict(os.environ, {"PEAKCUT_MODELS": str(external)}), patch("tempfile.mkdtemp", return_value=str(local)):
+                exec(compile(fixture, "fixture-prelude", "exec"), {})
+                self.assertEqual(os.environ.get("PEAKCUT_MODELS"), str(local / "models"))
+                namespace = {"ROOT": root, "Path": Path, "os": os}
+                exec(compile(module, "controlled-dotenv-loader", "exec"), namespace)
+                namespace["_load_dotenv"]()
+                self.assertEqual(os.environ["PEAKCUT_MODELS"], str(local / "models"))
+            self.assertFalse(external.exists())
+
     def test_ssl_bundle(self):
         ctx = Mock()
         with patch.object(fetch_model.ssl, "create_default_context", return_value=ctx), patch.dict(sys.modules, certifi=SimpleNamespace(where=lambda: "bundle.pem")):
@@ -64,7 +87,8 @@ class Compatibility(unittest.TestCase):
         for setting in ("temperature", "top_p", "max_tokens", "response_format", "thinking"):
             with self.subTest(setting=setting):
                 self.assertEqual(ai.explain(Exception(f"HTTP 400 `{setting}` is deprecated for this model")), "")
-        for text in ("model X retired", "deprecated model", "no longer available", "discontinued", "model X is retired; temperature unsupported", "deprecated model X; use response_format", "model example-1.2 is retired; temperature unsupported"):
+        self.assertEqual(ai.explain(Exception("HTTP 400 model X: temperature is deprecated")), "")
+        for text in ("model foo.1 was retired; remove temperature", "model X retired", "deprecated model", "no longer available", "discontinued", "model X is retired; temperature unsupported", "deprecated model X; use response_format", "model example-1.2 is retired; temperature unsupported"):
             with self.subTest(text=text):
                 self.assertIn("has retired", ai.explain(Exception(text)))
         for text, expected in (("HTTP 401 deprecated model", "refused the key"), ("HTTP 403 permission", "refused the key"), ("HTTP 404 model missing", "doesn't know"), ("HTTP 429 rate limit", "hit its limit"), ("HTTP 503 retired", "very busy"), ("connection timed out", "couldn't reach")):

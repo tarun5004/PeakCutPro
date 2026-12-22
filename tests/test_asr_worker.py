@@ -3,7 +3,7 @@ memory, and when idle once the memory is nearly full. It holds no data, so a res
 import os, sys, tempfile
 from unittest.mock import patch
 os.environ["PEAKCUT_DATA"] = tempfile.mkdtemp(prefix="pc-asr-worker-")
-os.environ.pop("PEAKCUT_MODELS", None)
+os.environ["PEAKCUT_MODELS"] = os.path.join(os.environ["PEAKCUT_DATA"], "models")
 os.environ["PEAKCUT_ASR_LANGS"] = "en"
 os.environ["PEAKCUT_ASR_TOKEN"] = "t"
 sys.path.insert(0, ".")
