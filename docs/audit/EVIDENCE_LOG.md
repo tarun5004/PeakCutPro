@@ -21,5 +21,25 @@ The authoritative requirements are `docs/requirements/PEAKCUTPRO_V2_SPEC.md`.
 
 ## Verification still required
 
-Baseline full suite, current dependency health, resource sampling, fresh upstream SHA/source differences,
-all V2 implementation/evaluation/deployment acceptance. Nothing in this log claims those checks have passed.
+All V2 implementation/evaluation/deployment acceptance remains pending.
+
+## Completed baseline inspection
+
+- Full `python tests/run.py` finished exit1, with only the ASR-worker memory-recovery group in its final
+  failure list. The decoder was mocked but the readiness precondition was not; HTTP409 was correct.
+  Focused no-network reproduction:409 without mocked readiness;200 with readiness supplied. Fixture repair
+  is separate from application readiness and is being tested before other implementation.
+- `pip check`: no broken requirements. Fresh versions/resource observations are in BASELINE_AUDIT.md.
+- Public upstream snapshot pinned at e1813d8f3bacd238dabcbabd6851e52ec6ed4c59; zipped source SHA256
+  5fcbc6d8effb0e28be8fa3addd42e97a0ba0b15d7d07c67b39a51364d1555ee2;13,985,930 downloaded bytes.
+  All entries were inspected for containment/size and archive integrity before extraction; no scripts executed.
+  Source inventory:149 identical,48 modified,17 local-only,73 upstream-only files.
+- Only three narrow source ports were selected for the first batch: optional verified TLS root bundle,
+  Windows yt-dlp file retries, and correct deprecated-setting diagnostics. Whole upstream Studio/AI/updater
+  replacement would remove custom safeguards; no such replacement or upstream history import is authorized.
+- Only the existing C: filesystem is available; about4.7GiB free. Large model/container experiments require
+  an explicit capacity check; no user files were removed to free space.
+
+## Post-port regression and M1 helper review
+
+The mixed-snapshot post-port full runner completed and reported one failed group: facecam AI positive face-containment. A subsequent isolated tests/test_facecam_ai.py run passed all8 checks with no source edit. This is an unresolved intermittent failure, not full-suite acceptance. Read-only review approved the three selected ports after6c92dd4. M1 profile helpers554f045/a2fb3a4 pass8 focused tests; scoped rereview approves normalized distinct keyword evidence. No caller integration or category benchmark yet. Optional dependency installation is isolated at C:\pcstudio\.venv; installed C:\peakcut environment stays unchanged.

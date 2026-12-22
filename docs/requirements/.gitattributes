@@ -1,0 +1,2 @@
+# Keep the original attachment bytes/checksum stable on Windows checkouts.
+PEAKCUTPRO_V2_SPEC.md -text

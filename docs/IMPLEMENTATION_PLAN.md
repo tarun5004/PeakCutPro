@@ -35,7 +35,7 @@ integrations. Optional new ASR/storage adapters must remain optional and be benc
 | Milestone | Phase coverage | Current state | Acceptance |
 |---|---|---|---|
 | M0 | 0,1; design for2,3 | In progress | Baseline tests/resources/lifecycle audit; pinned upstream source matrix; actionable LLD |
-| M1 | 5,6 | Pending | Configurable content strategies, override/fallback, cached multilingual adapter; ASR checks/benchmarks |
+| M1 | 5,6 | In progress | Pure strategies implemented; review, adapter, caller integration and real ASR acceptance remain |
 | M2 | 7,9,12 | Pending | Staged candidates, content-aware scoring/context checks, three grounded metadata alternatives |
 | M3 | 8,10,16 | Pending | Owner-safe cache/budgets/dedup; media efficiency; measured usage and dated cost estimates |
 | M4 | 2,3,4,11,14,17 | Pending | Durable ownership/checkpoints, worker entrypoint, storage/security, tested deployment/rollback |
@@ -46,11 +46,11 @@ integrations. Optional new ASR/storage adapters must remain optional and be benc
 | Phase | Requirement | State | Evidence / next check |
 |---|---|---|---|
 | 0 | Repository autopsy | In progress | docs/audit/BASELINE_AUDIT.md; run baseline before implementation |
-| 1 | Upstream source audit | Pending | Pin public upstream commit and compare source; no unrelated ancestry |
+| 1 | Upstream source audit | Audited; selected ports tested | Pinned e1813d8f source matrix in docs/audit/UPSTREAM_SYNC.md; deferred imports explicit; no ancestry imported |
 | 2 | Cost-first architecture | Pending | Existing module map, boundaries, worker/API contracts |
 | 3 | Three deployment profiles | Pending | Local, single-server and on-demand settings/config validation |
 | 4 | Durable jobs | Pending | Atomic claim/lease/checkpoint/idempotency/crash/cancel regressions |
-| 5 | Universal profiles | Pending | Nine profiles, confidence fallback, manual override tests |
+| 5 | Universal profiles | In progress | Nine pure strategies and eight focused tests; pipeline integration and category quality unverified |
 | 6 | Multilingual ASR | Pending | English/Hindi/Hinglish + existing Arabic; real quality/runtime/RAM evidence |
 | 7 | Staged multimodal candidates | Pending | Cheap signals, filtering, selected-frame use and reranking |
 | 8 | Inference efficiency | Pending | Routing/cache/version keys/budget/dedup/token tracking tests |
