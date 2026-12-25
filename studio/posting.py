@@ -86,7 +86,7 @@ def _when(at) -> float:
     return max(t, time.time())
 
 
-def enqueue(job, clip, account_ids, now=False, at=None, day=None, gap_min=None, cap=None, tiktok=None) -> list:
+def enqueue(job, clip, account_ids, now=False, at=None, day=None, gap_min=None, cap=None, tiktok=None, *, _defer=False) -> list:
     c = creators.get(job["creator"]) or creators.DEFAULTS
     gap_min = c["post_gap_min"] if gap_min is None else gap_min    # a campaign's auto-post brings its own spacing
     cap = c["daily_cap"] if cap is None else cap
@@ -132,9 +132,30 @@ def enqueue(job, clip, account_ids, now=False, at=None, day=None, gap_min=None, 
                 p.update(tt=choices, draft=choices["mode"] == "draft", tt_clip_version=clip.get("version", 0))
             _posts.append(p)
             made.append(p)
-        _save()
-    for p in made:
-        _mirror(p)
+        if not _defer:
+            _save()
+    if not _defer:
+        for p in made:
+            _mirror(p)
+    return made
+
+
+def enqueue_batch(job, clips, account_ids, at=None, *, now=False):
+    """Queue a reviewed selection in one save. Existing clip/account entries are skipped on repeat."""
+    due = None if at is None else _when(at)
+    with _lock:
+        first = len(_posts)
+        try:
+            for i, clip in enumerate(clips):
+                enqueue(job, clip, account_ids, now=now, at=None if due is None else due + 3600 * i, _defer=True)
+            made = _posts[first:]
+            if made:
+                _save()
+        except BaseException:
+            del _posts[first:]
+            raise
+    for post in made:
+        _mirror(post)
     return made
 
 
@@ -216,7 +237,22 @@ def _post(p):
         creator = creators.get(job["creator"]) or dict(creators.DEFAULTS, name="clips")
         title, cap = clip.get("title") or clip.get("hook") or "Clip", _caption(clip, creator)
         if acc["platform"] == "youtube":
-            rid, url = accounts.youtube_upload(acc, path, title, cap + "\n\n#Shorts", clip.get("hashtags", []), creator["privacy"])
+            if clip.get("batch_id"):
+                short = clip["aspect"] == "9:16" and clip["end"] - clip["start"] <= 180
+                if p.get("yt_session") and p.get("yt_clip_version") != clip["version"]:
+                    raise ValueError("The video changed after its upload started. Check the channel before queuing it again.")
+
+                def remember_session(session):
+                    with _lock:
+                        p.update(yt_session=session, yt_clip_version=clip["version"])
+                        _save()
+
+                rid, url = accounts.youtube_upload(acc, path, title, cap + ("\n\n#Shorts" if short else ""),
+                                                   clip.get("hashtags", []), creator["privacy"], short=short,
+                                                   session=p.get("yt_session", ""), remember_session=remember_session)
+            else:
+                rid, url = accounts.youtube_upload(acc, path, title, cap + "\n\n#Shorts",
+                                                   clip.get("hashtags", []), creator["privacy"])
         elif acc["platform"] == "instagram":
             rid, url = accounts.instagram_upload(acc, path, f"{title}\n\n{cap}", job["id"])
         elif acc["platform"] == "tiktok":
@@ -232,6 +268,7 @@ def _post(p):
             # the file is there, but YouTube still processes it (its link shows "processing" until then): the post
             # stays "posting" and becomes "posted" once YouTube says it's ready to watch (_processing below)
             p.update(status="posting", processing=True, uploaded_at=time.time(), remote_id=rid, url=url, error=None)
+            p.pop("yt_session", None)
         else:
             p.update(status="posted", posted_at=time.time(), remote_id=rid, url=url, error=None)
             creators.log(p["creator"], f"Posted to {acc['name']}: {title}")
@@ -521,7 +558,7 @@ def posted() -> int:
 
 def _row(p, names) -> dict:
     """One post as the schedule shows it: never the owner's id, plus the clip's cover picture when it still exists."""
-    r = {k: v for k, v in p.items() if k not in ("user", "remote_id", "tries", "waited")}
+    r = {k: v for k, v in p.items() if k not in ("user", "remote_id", "tries", "waited", "yt_session", "yt_clip_version")}
     r["creator_name"] = names.get(p.get("creator"), "")
     r["at"] = _at(p)
     job = jobs.get(p["job"])

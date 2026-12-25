@@ -2694,6 +2694,8 @@ def add_posts(body: dict = Body(...)):
     clip = next((c for c in job["clips"] if c["id"] == body.get("clip")), None) if job else None
     if not clip or clip.get("status") != "done":
         raise HTTPException(404, "That clip is not ready")
+    if clip.get("batch_id"):
+        raise HTTPException(400, "Review this export in Publish batch before queuing it.")
     try:
         made = posting.enqueue(job, clip, [str(a) for a in body.get("accounts", [])][:20], now=bool(body.get("now")),
                                at=body.get("at"), day=body.get("day"), tiktok=body.get("tiktok"))
@@ -2710,6 +2712,37 @@ def get_schedule(start: float, end: float):
         return posting.schedule(start, end)
     except ValueError as e:
         raise HTTPException(400, str(e))
+
+
+@app.post("/api/posts/batch")
+def add_batch_posts(body: dict = Body(...)):
+    _need_verified()
+    _throttle("batch-publish:" + ctx.uid(), 12, 600)
+    if set(body) - {"job", "clips", "accounts", "at", "now", "authorized"} or body.get("authorized") is not True:
+        raise HTTPException(400, "Confirm that you have permission to publish these clips.")
+    ids, targets, now = body.get("clips"), body.get("accounts"), body.get("now", False)
+    if type(now) is not bool or (now and body.get("at") is not None):
+        raise HTTPException(400, "Choose one publishing time option.")
+    if not isinstance(ids, list) or not 1 <= len(ids) <= batch.MAX_RANGES or not all(isinstance(i, str) for i in ids):
+        raise HTTPException(400, "Select finished batch clips.")
+    if not isinstance(targets, list) or not 1 <= len(targets) <= 10 or not all(isinstance(i, str) for i in targets):
+        raise HTTPException(400, "Select connected publishing accounts.")
+    job = _job_or_404(str(body.get("job")))
+    owned = {c["id"]: c for c in job["clips"] if c.get("batch_id") and c["status"] == "done"}
+    try:
+        clips = [owned[i] for i in dict.fromkeys(ids)]
+    except KeyError:
+        raise HTTPException(404, "One of the batch clips is not ready.") from None
+    selected = [accounts.get(aid) for aid in dict.fromkeys(targets)]
+    if any(not a or a["platform"] not in ("youtube", "instagram") for a in selected):
+        raise HTTPException(404, "Choose connected YouTube or Instagram accounts.")
+    if any(a["platform"] == "instagram" for a in selected) and any(c["end"] - c["start"] > 900 for c in clips):
+        raise HTTPException(400, "Use YouTube for clips longer than 15 minutes, or select a shorter Reel.")
+    try:
+        result = posting.enqueue_batch(job, clips, list(dict.fromkeys(targets)), body.get("at"), now=now)
+    except ValueError as error:
+        raise HTTPException(400, str(error)) from None
+    return {"queued": len(result), "skipped": len(clips) * len(selected) - len(result), "paused": accounts.settings()["paused"]}
 
 
 @app.post("/api/posts/{pid}/move")

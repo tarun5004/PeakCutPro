@@ -409,22 +409,59 @@ def _yt_token(acc) -> str:
     return acc["access_token"]
 
 
-def youtube_upload(acc, path: Path, title: str, description: str, tags: list, privacy: str):
+def youtube_upload(acc, path: Path, title: str, description: str, tags: list, privacy: str, *, short=True,
+                   session="", remember_session=None):
     token = _yt_token(acc)
     meta = {"snippet": {"title": re.sub(r"[<>]", "", title)[:100] or "Clip", "description": re.sub(r"[<>]", "", description)[:4900],
                         "tags": tags[:15], "categoryId": "20"},
             "status": {"privacyStatus": privacy, "selfDeclaredMadeForKids": False, "embeddable": True,
                        "publicStatsViewable": True, "license": "youtube", "containsSyntheticMedia": False}}
     size = path.stat().st_size
-    start = _check(httpx.post("https://www.googleapis.com/upload/youtube/v3/videos",
-                              params={"uploadType": "resumable", "part": "snippet,status"}, json=meta,
-                              headers={"Authorization": f"Bearer {token}", "X-Upload-Content-Type": "video/mp4",
-                                       "X-Upload-Content-Length": str(size)}, timeout=60), "Starting the YouTube upload")
+    headers = {"Authorization": f"Bearer {token}"}
+    offset = 0
+    if session:
+        _check_youtube_session(session)
+        status = httpx.put(session, content=b"", headers={**headers, "Content-Length": "0",
+                           "Content-Range": f"bytes */{size}"}, timeout=60)
+        if status.status_code != 308:
+            if status.status_code in (404, 410):
+                raise ValueError("The upload session expired. Check your channel before starting a new upload.")
+            vid = _check(status, "Checking the previous YouTube upload").json()["id"]
+            return vid, _youtube_url(vid, short)
+        accepted = status.headers.get("Range")
+        if accepted:
+            match = re.fullmatch(r"bytes=0-(\d+)", accepted)
+            if not match or not 0 < (offset := int(match[1]) + 1) < size:
+                raise RuntimeError("YouTube returned an invalid resume position.")
+    else:
+        start = _check(httpx.post("https://www.googleapis.com/upload/youtube/v3/videos",
+                                  params={"uploadType": "resumable", "part": "snippet,status"}, json=meta,
+                                  headers={**headers, "X-Upload-Content-Type": "video/mp4",
+                                           "X-Upload-Content-Length": str(size)}, timeout=60), "Starting the YouTube upload")
+        session = start.headers["Location"]
+        _check_youtube_session(session)
+        if remember_session:
+            remember_session(session)
+    transfer = {**headers, "Content-Type": "video/mp4", "Content-Length": str(size - offset)}
+    if offset:
+        transfer["Content-Range"] = f"bytes {offset}-{size-1}/{size}"
     with path.open("rb") as f:
-        done = _check(httpx.put(start.headers["Location"], content=f.read(),
-                                headers={"Authorization": f"Bearer {token}", "Content-Type": "video/mp4"}, timeout=900),
-                      "Uploading to YouTube").json()
-    return done["id"], f"https://www.youtube.com/shorts/{done['id']}"
+        f.seek(offset)
+        response = httpx.put(session, content=iter(lambda: f.read(1024 * 1024), b""), headers=transfer, timeout=900)
+    vid = _check(response, "Uploading to YouTube").json()["id"]
+    return vid, _youtube_url(vid, short)
+
+
+def _youtube_url(vid, short):
+    return f"https://www.youtube.com/shorts/{vid}" if short else f"https://www.youtube.com/watch?v={vid}"
+
+
+def _check_youtube_session(session):
+    from urllib.parse import urlsplit
+    url = urlsplit(session)
+    if (url.scheme != "https" or url.hostname not in ("www.googleapis.com", "youtube.googleapis.com", "upload.youtube.com")
+            or url.username is not None or url.port not in (None, 443)):
+        raise ValueError("YouTube returned an invalid upload session.")
 
 
 def youtube_states(acc, ids: list) -> dict:
