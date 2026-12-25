@@ -12,7 +12,7 @@ import time
 from fastapi import APIRouter, Body
 from fastapi.responses import FileResponse
 
-from . import auth, ctx, editor, editor_render, fetch_model, jobs, link_preview, media, safe, source_edit, transcribe
+from . import auth, batch_fetch, ctx, editor, editor_render, fetch_model, jobs, link_preview, media, safe, source_edit, transcribe
 from .clipstudio_jobs import StorageFull, _check_free
 
 router = APIRouter()
@@ -234,7 +234,8 @@ def _linked_piece(job, clip, progress, stop):
     directory = Path(job["dir"]) / "clips"
     directory.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".batch-source-", dir=directory) as temporary:
-        part = media.download_section(job["source"]["url"], Path(temporary), "source", start, end, 720, exact=True)
+        part = batch_fetch.fetch(job["source"]["url"], temporary, start, end, stop,
+                                 lambda fraction: progress("Downloading selected range", .02 + .18 * fraction))
         editor_render._check(stop)
         info = editor.probe_media(part, "video", max_duration=MAX_CLIP_SECONDS + 2)
         if abs(info["duration"] - (end - start)) > .5:
@@ -271,7 +272,8 @@ def _export(job, clip):
             out = _write_clip(job, clip, source, progress, stop)
         elif _linked(job):
             source, has_audio = _linked_piece(job, clip, progress, stop)
-            out = _write_clip(job, clip, source, progress, stop, offset=clip["start"], has_audio=has_audio)
+            out = _write_clip(job, clip, source, lambda step, fraction: progress(step, .20 + .80 * fraction),
+                              stop, offset=clip["start"], has_audio=has_audio)
         else:
             raise FileNotFoundError("The source video is missing.")
         clip.update(out, status="done", version=1, made_at=time.time())
@@ -279,7 +281,7 @@ def _export(job, clip):
         clip.update(status="error", error="Batch stopped. Retry to export this clip.")
     except (OSError, RuntimeError, ValueError, TypeError, StorageFull, subprocess.SubprocessError) as error:
         denied = media.section_refused(error)
-        clip.update(status="error", batch_source_refused=denied,
+        clip.update(status="error", batch_source_refused=denied or isinstance(error, batch_fetch.Stalled),
                     error=media.SECTION_REFUSED if denied else safe.friendly(error, 300))
     except Exception:
         log.exception("Unexpected batch export error")

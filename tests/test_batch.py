@@ -5,6 +5,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -16,7 +17,7 @@ ROOT = tempfile.TemporaryDirectory(prefix="pc-batch-test-")
 os.environ.update(PEAKCUT_DATA=ROOT.name, PEAKCUT_STORAGE_FILE=str(Path(ROOT.name) / "storage.json"),
                   DATABASE_URL="", PEAKCUT_ACCOUNTS="0", PEAKCUT_PUBLIC_URL="http://127.0.0.1:8765",
                   PEAKCUT_FETCH_MODEL="0", PEAKCUT_UPDATE_CHECK="0", PEAKCUT_AZURE_STORAGE_ACCOUNT="")
-from studio import accounts, batch, brain, ctx, db, jobs, link_preview, load, media, posting, server, transcribe
+from studio import accounts, batch, batch_fetch, brain, ctx, db, jobs, link_preview, load, media, posting, server, transcribe
 
 
 @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "FFmpeg and FFprobe are required")
@@ -171,11 +172,12 @@ class BatchTests(unittest.TestCase):
             self.queue.done()
         self.assertEqual((job["status"], job["duration"], job["batch_video_id"]), ("done", 7200, "abcdefghijk"))
 
-        def fetch(link, directory, stem, start, end, height, *, exact):
-            self.assertEqual((link, height, exact), (url, 720, True))
+        def fetch(link, directory, start, end, stop, progress):
+            self.assertEqual(link, url)
             if start == 6000:
                 raise RuntimeError("ffmpeg exited with code 3436169992")
-            path = directory / (stem + ".mp4")
+            progress(.5)
+            path = Path(directory) / "source.mp4"
             shutil.copyfile(sample, path)
             return path
 
@@ -183,7 +185,7 @@ class BatchTests(unittest.TestCase):
                 "aspect": "16:9", "captions": True, "lang": "en"}
         endpoint = f"/api/jobs/{jid}/batch"
         self.assertEqual(self.client.post(endpoint, json=body).status_code, 400)
-        with patch.object(media, "download_section", side_effect=fetch) as download, \
+        with patch.object(batch_fetch, "fetch", side_effect=fetch) as download, \
              patch.object(transcribe, "model_ready", return_value=True), \
              patch.object(transcribe, "transcribe", return_value=[{"w": "Fixture", "s": .25, "e": .7}]):
             result = self.client.post(endpoint, json={**body, "authorized": True})
@@ -192,7 +194,7 @@ class BatchTests(unittest.TestCase):
             with ctx.as_user(job["user"]):
                 batch.run(job, body["id"])
             self.queue.done()
-        self.assertEqual([call.args[3:5] for call in download.call_args_list], [(3600, 3603), (6000, 6003)])
+        self.assertEqual([call.args[2:4] for call in download.call_args_list], [(3600, 3603), (6000, 6003)])
         first, second = job["clips"]
         self.assertEqual(first["status"], "done", first.get("error"))
         subtitles = self.client.get(f"/api/jobs/{jid}/batch/{first['id']}/captions")
@@ -202,6 +204,16 @@ class BatchTests(unittest.TestCase):
         public = self.client.get(f"/api/jobs/{jid}").json()
         self.assertNotIn("batch_piece", public["clips"][0])
         self.assertEqual(self.client.post(f"{endpoint}/{second['id']}/retry").status_code, 200)
+
+    def test_link_worker_reports_progress_and_times_out_when_idle(self):
+        progress = []
+        stop = threading.Event()
+        batch_fetch._wait([sys.executable, "-c", "import time; print('out_time_us=2000000', flush=True); time.sleep(.5)"],
+                          4, stop, progress.append, stalled_after=10)
+        self.assertEqual(progress, [.5])
+        with self.assertRaises(batch_fetch.Stalled):
+            batch_fetch._wait([sys.executable, "-c", "import time; time.sleep(30)"], 4, stop, progress.append,
+                              stalled_after=.3)
 
 
 def tearDownModule():

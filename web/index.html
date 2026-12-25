@@ -4265,7 +4265,8 @@ function jobHtml(j) {
   const busy = j.status === "queued" || j.status === "running";
   const activeBatch = j.clips.find(c => c.batch_id && ["queued", "rendering"].includes(c.status));
   const linkedBatch = j.source.type === "url" && j.source.batch_source;
-  const refused = j.clips.some(c => c.batch_source_refused) || /\b(?:3436169992|-858797304)\b|site refused the download/i.test(j.error || "");
+  const refused = j.clips.some(c => c.batch_source_refused || (linkedBatch && c.batch_cancelled && c.status === "error")) ||
+    /\b(?:3436169992|-858797304)\b|site refused the download/i.test(j.error || "");
   const who = !creatorId() && j.creator ? S.creators.find(c => c.id === j.creator)?.name : "";
   const meta = [who, j.uploader, j.duration ? fmt(j.duration) + " long" : "", j.clips.length ? j.clips.length + (j.clips.length === 1 ? " clip" : " clips") : "",
                 j.took ? "made in " + fmt(j.took) : "", j.kind === "live" ? "recording, " + j.stage.toLowerCase() : ""].filter(Boolean).map(esc).join(" · ");
@@ -6506,7 +6507,8 @@ document.addEventListener("click", async e => {
     if (a === "batch-local-fallback") {
       const job = jobOf(d.j);
       if (!job) return;
-      const draft = job.clips.filter(c => c.batch_source_refused).map(c => ({start:c.start, end:c.end}));
+      const draft = job.clips.filter(c => c.batch_source_refused || (c.batch_cancelled && c.status === "error"))
+        .map(c => ({start:c.start, end:c.end}));
       if (!draft.length && job.source.manual_range) {
         const [start, end] = job.source.manual_range;
         draft.push({start, end});
