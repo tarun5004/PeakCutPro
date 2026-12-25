@@ -31,5 +31,18 @@ RUN groupadd --gid 10001 peakcut \
  && install -d -o peakcut -g peakcut /data
 USER peakcut
 
+# The hosted Studio also supports multilingual transcription.
+FROM nonroot AS studio
+USER root
+COPY requirements-asr.txt .
+RUN pip install --no-cache-dir -r requirements-asr.txt azure-identity==1.25.2 azure-storage-blob==12.26.0 azure-storage-queue==12.14.1
+USER peakcut
+
+FROM python:3.11-slim AS azure-control
+WORKDIR /app
+RUN pip install --no-cache-dir httpx==0.28.1 azure-identity==1.25.2 azure-storage-blob==12.26.0 azure-storage-queue==12.14.1
+COPY studio/azure_runtime.py .
+USER 10001:10001
+
 # Keep the existing Compose volume ownership contract.
 FROM app AS compatibility

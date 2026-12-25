@@ -1,0 +1,8 @@
+# Use a verified Studio image with the same media and ASR dependencies.
+ARG STUDIO_BASE
+FROM ${STUDIO_BASE}
+USER root
+RUN pip install --no-cache-dir azure-identity==1.25.2 azure-storage-blob==12.26.0 azure-storage-queue==12.14.1
+COPY studio studio
+COPY web web
+USER peakcut

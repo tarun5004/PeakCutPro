@@ -2,7 +2,11 @@
 *
 !Dockerfile
 !requirements.txt
+!requirements-asr.txt
 !deploy/
+!deploy/azure/
+!deploy/azure/Dockerfile.worker
+!deploy/azure/worker.py
 !deploy/gpu/
 !deploy/gpu/Dockerfile
 !studio/
