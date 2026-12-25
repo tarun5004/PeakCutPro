@@ -324,7 +324,10 @@ def _load_file(f: Path, uid: str):
             continue
         if c.get("status") in ("rendering", "queued"):
             if c.get("batch_id"):
-                c.update(status="queued", prog=None)
+                if c.get("batch_cancelled"):
+                    c.update(status="error", error="Batch stopped. Retry to export this clip.", prog=None)
+                else:
+                    c.update(status="queued", prog=None)
             elif job.get("attach"):
                 c["status"] = "queued"  # the recording is still going: live.attach finishes these
             elif buffered and not c.get("src"):
@@ -584,6 +587,8 @@ def request_render(jid, cid, changes: dict):
 def _request_render(jid, cid, changes: dict):
     job = _jobs[jid]
     clip = next(c for c in job["clips"] if c["id"] == cid)
+    if clip.get("batch_id"):
+        raise ValueError("Choose a new range in Batch Studio to make another export.")
     if clip.get("studio_pending"):
         raise ValueError("Wait for the current Studio work before making the clip again.")
     new = dict(clip)

@@ -2239,6 +2239,15 @@ textarea.cpg-in{height:auto;padding:8px 12px;resize:vertical}.cpg-in:focus{borde
 .rise-list{display:grid;gap:8px;margin-top:12px}.rise-item{display:grid;grid-template-columns:88px minmax(0,1fr) auto;gap:10px;align-items:center;padding-block:6px;border-bottom:1px solid var(--line)}.rise-item img{width:88px;aspect-ratio:16/9;object-fit:cover;border-radius:6px}
 .link-frame-list{display:flex;overflow:auto;gap:8px;padding:8px 0}.link-frame-list button{display:grid;gap:3px;padding:4px}.link-frame-list img{display:block;width:96px;object-fit:contain;aspect-ratio:16/9}#cdTikTok{margin:12px 0;display:grid;gap:8px}#cdTikTokDetails{display:grid;gap:8px}
 .source-frame{background-repeat:no-repeat;border-radius:8px;background-color:var(--muted);margin:8px 0}
+.batch-editor{width:min(820px,88vw)}
+.batch-preview:not([hidden]){width:100%;height:min(32vh,280px);background:#121522;border-radius:8px;display:block}
+.batch-track{position:relative;height:48px;margin:8px 0;border:1px solid var(--line);border-radius:8px;background:#eef0fa;touch-action:none;user-select:none;cursor:crosshair}
+.batch-range{position:absolute;top:5px;bottom:5px;background:#c2cafa;border:1px solid #6679d7;border-radius:4px;pointer-events:none}
+.batch-edge{position:absolute;top:0;bottom:0;width:12px;padding:0;pointer-events:auto;touch-action:none;border:0;background:#596bc3;cursor:ew-resize}
+.batch-edge[data-edge=start]{left:0}.batch-edge[data-edge=end]{right:0}
+.batch-list{display:grid;gap:4px;max-height:140px;overflow:auto}
+.batch-list .row{justify-content:space-between}
+.batch-nav input[type=range]{flex:1;min-width:100px}
 </style>
 <link rel="stylesheet" href="/assets/clip-studio.css?v=3">
 </head>
@@ -3602,6 +3611,7 @@ function drawAdd(variant) {
     <div class="att" id="att"><div><div class="att-in" id="attIn"></div></div></div>
     <div class="composer-bar">
       <button type="button" class="chip" data-act="pickfile" title="Upload a video file (or drop it here)">${ic("up")}Upload</button>
+      <button type="button" class="chip" data-act="batch-import">${ic("film")}Batch Studio</button>
       ${c || !S.mc.list.some(e => e.ready !== false) ? "" : picker("o_camp", "Campaign", [{v: "", label: "No campaign", icon: "money"}, ...S.mc.list.filter(e => e.ready !== false).map(e => ({v: e.key, label: e.name, img: e.logo && !isMovie(e.logo) ? campLogoUrl(LIBC, e) : "", icon: "coins"}))], "")}
       ${c ? "" : picker("o_creator", "File under streamer", [{v:"", label:"No streamer", icon:"user"}, ...S.creators.map(x => ({v:x.id, label:x.name, img:x.profile?.pic && x.profile.channel === x.channel ? avatarUrl(x) : ""}))], "")}
       ${c || !tplAll().length ? "" : tplChip("o_tpl", S.tpl.default)}
@@ -3913,9 +3923,9 @@ function paintUp(f) {
 
 // A big file goes in pieces (anything standing in front of the app refuses one huge request), two at a time,
 // and a piece that fails is simply sent again. The bar shows the whole file.
-async function sendBig(f, who, opts = jobOptions()) {
+async function sendBig(f, who, opts = jobOptions(), purpose = "") {
   const file = f.file;
-  const s = await send("/api/upload/start", {name: file.name, size: file.size, options: opts, creator: who});
+  const s = await send("/api/upload/start", {name: file.name, size: file.size, options: opts, creator: who, purpose});
   const sent = new Array(s.parts).fill(0);
   const show = () => { f.pct = Math.min(99, Math.round(sent.reduce((a, b) => a + b, 0) / file.size * 100)); paintUp(f); };
   const put = i => new Promise((ok, fail) => {
@@ -3943,9 +3953,10 @@ async function sendBig(f, who, opts = jobOptions()) {
     }
   };
   try {
-    await Promise.all([worker(), worker()]);
-    await send(`/api/upload/${s.id}/finish`, {});
+    await Promise.all(purpose === "batch-source" ? [worker()] : [worker(), worker()]);
+    const job = await send(`/api/upload/${s.id}/finish`, {});
     f.pct = 100; drawAtt();
+    return job;
   } catch (e) {
     next = s.parts;                                   // stop the other sender
     api(`/api/upload/${s.id}`, {method: "DELETE"}).catch(() => {});
@@ -4103,11 +4114,11 @@ const clipDots = c => {
 function clipHtml(j, c) {
   const m = `/media/${j.id}/`, a = `data-j="${j.id}" data-c="${esc(c.id)}"`;
   const body = c.status === "done" ? `<img src="${m}${esc(c.cover)}?v=${c.version}" alt="" loading="lazy"><span class="veil"><span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.6v12.8a1 1 0 0 0 1.5.86l10.2-6.4a1 1 0 0 0 0-1.72L9.5 4.74A1 1 0 0 0 8 5.6Z" fill="currentColor"/></svg></span></span>`
-    : c.status === "error" ? `<span class="making" style="animation:none;color:var(--bad);background:var(--bad-soft)">Could not make this clip. Open it to try again.</span>`
-    : `<span class="making">${c.status === "rendering" ? "Making this clip…" : "Waiting its turn…"}</span>`;
+    : c.status === "error" ? `<span class="making" style="animation:none;color:var(--bad);background:var(--bad-soft)">${esc(c.batch_id ? c.error || "Batch export failed." : "Could not make this clip. Open it to try again.")}</span>`
+    : `<span class="making">${c.status === "rendering" ? esc(c.prog?.step || "Making this clip…") + (c.batch_id && c.prog?.p != null ? ` · ${Math.floor(c.prog.p * 100)}%` : "") : "Waiting its turn…"}</span>`;
   const key = `c:${j.id}:${c.id}`, busyClip = c.status === "queued" || c.status === "rendering";
   return `<article class="clip ${sel().has(key) ? "picked" : ""}">
-    <button class="shot" data-act="openclip" ${a} aria-label="Open clip: ${esc(c.title || c.hook)}">${body}
+    <button class="shot" data-act="${c.batch_id ? "batch-result" : "openclip"}" ${a} aria-label="Open clip: ${esc(c.title || c.hook)}">${body}
       <span class="badge l ${scoreCls(c.score)}" title="${c.score ? "AI score" : "Made by hand"}">${c.score ? `Score ${c.score}` : "By hand"}</span><span class="badge r">${fmt(c.end - c.start)}</span>${clipDots(c)}</button>
     <div class="clip-body">
       <div class="ttl2" title="${esc(c.title || c.hook || "")}">${esc(c.title || c.hook || "Untitled clip")}</div>
@@ -4118,9 +4129,10 @@ function clipHtml(j, c) {
         <button class="btn sm icon ghost" data-act="copy" ${a} title="Copy post text" aria-label="Copy post text">${ic("copy")}</button>
         ${busyClip ? "" : `<button class="btn sm icon ghost" data-act="delclip" ${a} title="Delete this clip" aria-label="Delete this clip">${ic("trash")}</button>`}
         <span class="grow"></span>
-        ${c.status === "done" ? `<button class="btn sm${Object.values(c.posts || {}).some(p => p.status !== "cancelled") ? "" : " primary"}" data-act="openclip" ${a}>${ic("send")}Post</button>` : ""}
+        ${c.status === "done" ? `<button class="btn sm${Object.values(c.posts || {}).some(p => p.status !== "cancelled") ? "" : " primary"}" data-act="${c.batch_id ? "batch-publish" : "openclip"}" ${a}>${ic("send")}Post</button>` : ""}
+        ${c.batch_id && c.status === "error" ? `<button class="btn sm" data-act="batch-retry" ${a}>Retry export</button>` : ""}
       </div>
-      ${c.status === "done" ? `<a class="btn sm ghost" style="width:100%;margin-top:8px" href="/app/studio/${encodeURIComponent(j.id)}/${encodeURIComponent(c.id)}">Edit clip</a>` : ""}
+      ${c.status === "done" && !c.batch_id ? `<a class="btn sm ghost" style="width:100%;margin-top:8px" href="/app/studio/${encodeURIComponent(j.id)}/${encodeURIComponent(c.id)}">Edit clip</a>` : ""}
     </div></article>`;
 }
 // A minute of bars, always 60, newest on the right. Only their heights change, and they glide there.
@@ -4247,6 +4259,7 @@ setInterval(() => {
 }, 120);
 function jobHtml(j) {
   const busy = j.status === "queued" || j.status === "running";
+  const activeBatch = j.clips.find(c => c.batch_id && ["queued", "rendering"].includes(c.status));
   const who = !creatorId() && j.creator ? S.creators.find(c => c.id === j.creator)?.name : "";
   const meta = [who, j.uploader, j.duration ? fmt(j.duration) + " long" : "", j.clips.length ? j.clips.length + (j.clips.length === 1 ? " clip" : " clips") : "",
                 j.took ? "made in " + fmt(j.took) : "", j.kind === "live" ? "recording, " + j.stage.toLowerCase() : ""].filter(Boolean).map(esc).join(" · ");
@@ -4255,7 +4268,10 @@ function jobHtml(j) {
       <div class="row" style="flex-wrap:nowrap;gap:4px">${busy ? "" : `
         ${j.kept?.here && (j.kept.whole || j.kept.parts) && j.duration >= 3 ? `<button class="btn sm" data-act="sourcecut" data-j="${esc(j.id)}">Make clip</button>` : ""}
         ${j.kept?.whole && j.kind !== "live" && j.status === "done" && j.clips.some(c => c.status === "done") ? `<button class="btn sm ghost" data-act="sourceslim" data-j="${esc(j.id)}">Free space</button>` : ""}
-        ${!j.video_deleted && j.duration > 0 && j.status !== "live" ? `<a class="btn sm ghost" href="/app/studio?job=${encodeURIComponent(j.id)}" title="Edit an owned copy of the original video">Open in Studio</a>` : ""}
+        ${j.kept?.whole && j.duration >= 3 ? `<button class="btn sm ghost" data-act="batch-open" data-j="${esc(j.id)}">Batch Studio</button>` : ""}
+        ${activeBatch ? `<button class="btn sm ghost" data-act="batch-stop" data-j="${esc(j.id)}" data-id="${esc(activeBatch.batch_id)}">Stop batch</button>` : ""}
+        ${j.clips.some(c => c.batch_id && c.status === "done") ? `<button class="btn sm ghost" data-act="batch-publish" data-j="${esc(j.id)}">Publish batch</button>` : ""}
+        ${!j.source.batch_source && !j.video_deleted && j.duration > 0 && j.status !== "live" ? `<a class="btn sm ghost" href="/app/studio?job=${encodeURIComponent(j.id)}" title="Edit an owned copy of the original video">Open in Studio</a>` : ""}
         ${j.clips.some(c => c.status === "done") ? `<button class="btn sm icon ghost" data-act="dlall" data-j="${j.id}" title="Download all clips of this video" aria-label="Download all clips of this video">${ic("down")}</button>` : ""}
         <button class="btn sm icon ghost" data-act="deljob" data-j="${j.id}" title="Delete" aria-label="Delete this video and its clips">${ic("trash")}</button>
         <label class="selck" title="Select this video and its clips"><input type="checkbox" data-sel="j:${j.id}" ${sel().has("j:" + j.id) ? "checked" : ""} aria-label="Select this video"></label>`}</div></div>
@@ -6476,6 +6492,22 @@ document.addEventListener("click", async e => {
     }
     if (a === "tab") return setTab(d.t);
     if (a === "pickfile") return $("#file").click();
+    if (a === "batch-import") return pickBatchSource(b);
+    if (a === "batch-open") { const job = jobOf(d.j); if (job) return openBatchEditor(job); }
+    if (a === "batch-result") { const job = jobOf(d.j); if (job) return openBatchResult(job, d.c); }
+    if (a === "batch-publish") { const job = jobOf(d.j); if (job) return openBatchPublish(job, d.c); }
+    if (a === "batch-retry") {
+      b.disabled = true;
+      try { await send(`/api/jobs/${encodeURIComponent(d.j)}/batch/${encodeURIComponent(d.c)}/retry`, {}); await tick(); }
+      finally { b.disabled = false; }
+      return;
+    }
+    if (a === "batch-stop") {
+      b.disabled = true;
+      try { await send(`/api/jobs/${encodeURIComponent(d.j)}/batch/${encodeURIComponent(d.id)}/stop`, {}); await tick(); }
+      finally { b.disabled = false; }
+      return;
+    }
     if (a === "retry-saved" || a === "retry-analysis" || a === "retry-manual") {
       b.disabled = true;
       try {
@@ -7015,6 +7047,7 @@ document.addEventListener("click", async e => {
 </script>
 <script src="/assets/clip-studio.js?v=3"></script>
 <script src="/assets/local-video-controls.js?v=3"></script>
+<script src="/assets/batch.js?v=1"></script>
 <script src="/assets/tiktok-post.js?v=2"></script>
 <script>
 $("#collapseBtn").innerHTML = ic("sidebar"); $("#menuBtn").innerHTML = ic("menu");

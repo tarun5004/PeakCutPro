@@ -1,5 +1,6 @@
 """Import a local source once and export manually selected ranges one at a time."""
 import json
+import logging
 from pathlib import Path
 import re
 import shutil
@@ -19,6 +20,7 @@ MAX_CLIP_SECONDS = 20 * 60
 MAX_RANGES = 8
 ASR_BLOCK_FRAMES = 60 * 16000
 _ID = re.compile(r"[a-f0-9]{32}")
+log = logging.getLogger(__name__)
 
 
 def prepare(job):
@@ -88,7 +90,20 @@ def submit(job, body):
         return job["clips"][original_count:]
 
 
-def _words(source, clip, work, progress):
+class _Stop:
+    def __init__(self, clip):
+        self.clip = clip
+
+    def is_set(self):
+        return bool(self.clip.get("batch_cancelled"))
+
+    def wait(self, timeout):
+        if not self.is_set():
+            time.sleep(timeout)
+        return self.is_set()
+
+
+def _words(source, clip, work, progress, stop):
     """Decode one selected span to disk and recognize at most a minute of samples at once."""
     import soundfile
 
@@ -100,12 +115,13 @@ def _words(source, clip, work, progress):
         ["ffmpeg", "-y", "-v", "error", "-nostdin", *editor_render.INPUT_FLAGS, "-ss", str(start),
          "-i", str(source), "-t", str(duration), "-map", "0:a:0", "-vn", "-ac", "1", "-ar", "16000",
          "-af", "aresample=async=1:first_pts=0", "-c:a", "pcm_s16le", str(audio)],
-        work, timeout=max(60, duration * 2))
+        work, stop, timeout=max(60, duration * 2))
     result = []
     with soundfile.SoundFile(audio) as samples:
         offset = 0.0
         while (block := samples.read(ASR_BLOCK_FRAMES, dtype="int16")).size:
-            for word in transcribe.transcribe(block, lang=lang):
+            editor_render._check(stop)
+            for word in transcribe.transcribe(block, lang=lang, local_only=True, max_workers=1):
                 left = max(0, offset + word["s"])
                 right = min(duration, offset + word["e"])
                 if right > left:
@@ -115,7 +131,7 @@ def _words(source, clip, work, progress):
     return result
 
 
-def _write_clip(job, clip, source, progress):
+def _write_clip(job, clip, source, progress, stop):
     start, end = clip["start"], clip["end"]
     duration = end - start
     directory = Path(job["dir"]) / "clips"
@@ -132,7 +148,7 @@ def _write_clip(job, clip, source, progress):
                 words = json.loads(cache.read_text(encoding="utf-8"))
             else:
                 progress("Generating captions", .05)
-                words = _words(source, clip, work, progress)
+                words = _words(source, clip, work, progress, stop)
                 checkpoint = output / "words.json"
                 checkpoint.write_text(json.dumps(words, ensure_ascii=False), encoding="utf-8")
                 checkpoint.replace(cache)
@@ -157,13 +173,14 @@ def _write_clip(job, clip, source, progress):
              "-map", "0:V:0", "-map", "0:a:0?", "-vf", vf, "-c:v", "libx264", "-preset", "veryfast", "-crf", "22",
              "-threads", "2", "-maxrate", "6M", "-bufsize", "12M", "-pix_fmt", "yuv420p",
              "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", str(target)],
-            work, duration=duration, timeout=max(90, duration * 8),
+            work, stop, duration=duration, timeout=max(90, duration * 8),
             on_progress=lambda value: progress("Rendering video", .4 + .58 * value))
         result = media.probe(target, require_audio=False)
         if abs(result["duration"] - duration) > .5:
             raise RuntimeError("The export is incomplete. Retry this range.")
         media.run(["ffmpeg", "-y", "-v", "error", "-nostdin", "-i", str(target), "-frames:v", "1", "-threads", "1",
                    "-vf", "scale=360:-2", str(output / f"{name}.jpg")], timeout=30)
+        editor_render._check(stop)
         for asset in output.iterdir():
             asset.replace(directory / asset.name)
     return {"file": f"{name}.mp4", "cover": f"{name}.jpg", "subtitle": f"{name}.srt" if words else None}
@@ -173,7 +190,8 @@ def run(job, bid):
     ready = [c for c in job["clips"] if c.get("batch_id") == bid and c["status"] == "queued"]
     try:
         for clip in ready:
-            _export(job, clip)
+            if clip["status"] == "queued":
+                _export(job, clip)
     finally:
         if ready and job.get("batch_audio") and ready[0]["batch_options"]["captions"]:
             transcribe.unload(ready[0]["batch_options"]["lang"])
@@ -191,15 +209,23 @@ def _export(job, clip):
         clip["prog"] = {"step": step, "p": fraction}
         ctx.bump(job["user"])
 
-    clip.update(status="rendering", error=None, prog={})
-    jobs.save(job)
+    with jobs._lock:
+        if clip["status"] != "queued":
+            return
+        clip.update(status="rendering", error=None, prog={})
+        jobs.save(job)
     try:
         source = source_edit.whole_source(job)
         if not source:
             raise FileNotFoundError("The source video is missing.")
-        clip.update(_write_clip(job, clip, source, progress), status="done", version=1, made_at=time.time())
-    except (OSError, RuntimeError, ValueError, StorageFull, subprocess.SubprocessError) as error:
+        clip.update(_write_clip(job, clip, source, progress, _Stop(clip)), status="done", version=1, made_at=time.time())
+    except editor_render.Cancelled:
+        clip.update(status="error", error="Batch stopped. Retry to export this clip.")
+    except (OSError, RuntimeError, ValueError, TypeError, StorageFull, subprocess.SubprocessError) as error:
         clip.update(status="error", error=safe.friendly(error, 300))
+    except Exception:
+        log.exception("Unexpected batch export error")
+        clip.update(status="error", error="The export stopped unexpectedly. Retry this range.")
     finally:
         clip.pop("prog", None)
         jobs.save(job)
@@ -238,8 +264,24 @@ def retry(jid: str, cid: str):
             if source_edit.whole_source(job) is None:
                 raise FileNotFoundError()
             clip.update(status="queued", error=None)
+            clip.pop("batch_cancelled", None)
             jobs.save(job)
             jobs._q.put(("batch-export", jid, clip["batch_id"]), user=job["user"])
+        return jobs.public(job)
+
+
+@router.post("/api/jobs/{jid}/batch/{bid}/stop")
+def stop(jid: str, bid: str):
+    with source_edit._errors():
+        job = source_edit._owned(jid)
+        with jobs._lock:
+            active = [c for c in job["clips"] if c.get("batch_id") == bid and c["status"] in ("queued", "rendering")]
+            for clip in active:
+                clip["batch_cancelled"] = True
+                if clip["status"] == "queued":
+                    clip.update(status="error", error="Batch stopped. Retry to export this clip.")
+            if active:
+                jobs.save(job)
         return jobs.public(job)
 
 
