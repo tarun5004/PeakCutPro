@@ -2248,6 +2248,8 @@ textarea.cpg-in{height:auto;padding:8px 12px;resize:vertical}.cpg-in:focus{borde
 .batch-list{display:grid;gap:4px;max-height:140px;overflow:auto}
 .batch-list .row{justify-content:space-between}
 .batch-nav input[type=range]{flex:1;min-width:100px}
+.batch-timestamps{display:grid;grid-template-columns:repeat(5,1fr);text-align:center;color:var(--dim)}
+.batch-timestamps small:first-child{text-align:left}.batch-timestamps small:last-child{text-align:right}
 </style>
 <link rel="stylesheet" href="/assets/clip-studio.css?v=3">
 </head>
@@ -3831,7 +3833,7 @@ function drawAtt() {
     return rowHtml(A, {id: l.id, kind: "link", thumb: i.thumb ? `<img src="${i.thumb}" alt="">` : "", len: i.duration && !i.is_live ? fmtLen(i.duration) : "",
       title: i.title, sub: esc(i.uploader || "Video link") + (l.range ? ` · ${fmtLen(l.range.range_start)}–${fmtLen(l.range.range_end)}` : ""),
       side: l.sending ? `<span class="ok up">Sending</span>` : i.is_live ? `<span class="ok live"><i></i>Live now</span>` :
-        `<button type="button" class="btn sm ghost" data-act="linkframes" data-id="${esc(l.id)}" ${A.busy ? "disabled" : ""}>Select range</button>`});
+        `<span class="row"><button type="button" class="btn sm ghost" data-act="linkframes" data-id="${esc(l.id)}" ${A.busy ? "disabled" : ""}>Select ranges</button><button type="button" class="btn sm ghost" data-act="ai-link-range" data-id="${esc(l.id)}" ${A.busy ? "disabled" : ""}>Limit AI search</button></span>`});
   }).join("");
   h += A.files.map(f => rowHtml(A, {id: f.id, kind: "file", thumb: `<video src="${f.src}#t=1" muted preload="metadata" playsinline></video>`,
     len: f.dur ? fmtLen(f.dur) : "", title: f.file.name,
@@ -4260,6 +4262,8 @@ setInterval(() => {
 function jobHtml(j) {
   const busy = j.status === "queued" || j.status === "running";
   const activeBatch = j.clips.find(c => c.batch_id && ["queued", "rendering"].includes(c.status));
+  const linkedBatch = j.source.type === "url" && j.source.batch_source;
+  const refused = j.clips.some(c => c.batch_source_refused) || /\b(?:3436169992|-858797304)\b|site refused the download/i.test(j.error || "");
   const who = !creatorId() && j.creator ? S.creators.find(c => c.id === j.creator)?.name : "";
   const meta = [who, j.uploader, j.duration ? fmt(j.duration) + " long" : "", j.clips.length ? j.clips.length + (j.clips.length === 1 ? " clip" : " clips") : "",
                 j.took ? "made in " + fmt(j.took) : "", j.kind === "live" ? "recording, " + j.stage.toLowerCase() : ""].filter(Boolean).map(esc).join(" · ");
@@ -4268,7 +4272,9 @@ function jobHtml(j) {
       <div class="row" style="flex-wrap:nowrap;gap:4px">${busy ? "" : `
         ${j.kept?.here && (j.kept.whole || j.kept.parts) && j.duration >= 3 ? `<button class="btn sm" data-act="sourcecut" data-j="${esc(j.id)}">Make clip</button>` : ""}
         ${j.kept?.whole && j.kind !== "live" && j.status === "done" && j.clips.some(c => c.status === "done") ? `<button class="btn sm ghost" data-act="sourceslim" data-j="${esc(j.id)}">Free space</button>` : ""}
-        ${j.kept?.whole && j.duration >= 3 ? `<button class="btn sm ghost" data-act="batch-open" data-j="${esc(j.id)}">Batch Studio</button>` : ""}
+        ${(j.kept?.whole || (linkedBatch && j.status === "done")) && j.duration >= 3 ? `<button class="btn sm ghost" data-act="batch-open" data-j="${esc(j.id)}">Batch Studio</button>` : ""}
+        ${j.source.type === "url" && (j.source.manual_range || (linkedBatch && j.error)) ? `<button class="btn sm ghost" data-act="batch-open-link" data-j="${esc(j.id)}">Select ranges</button>` : ""}
+        ${refused ? `<button class="btn sm ghost" data-act="batch-local-fallback" data-j="${esc(j.id)}">Use local copy</button>` : ""}
         ${activeBatch ? `<button class="btn sm ghost" data-act="batch-stop" data-j="${esc(j.id)}" data-id="${esc(activeBatch.batch_id)}">Stop batch</button>` : ""}
         ${j.clips.some(c => c.batch_id && c.status === "done") ? `<button class="btn sm ghost" data-act="batch-publish" data-j="${esc(j.id)}">Publish batch</button>` : ""}
         ${!j.source.batch_source && !j.video_deleted && j.duration > 0 && j.status !== "live" ? `<a class="btn sm ghost" href="/app/studio?job=${encodeURIComponent(j.id)}" title="Edit an owned copy of the original video">Open in Studio</a>` : ""}
@@ -4280,7 +4286,7 @@ function jobHtml(j) {
       ? `<div class="noclips"><span class="nc-ic">${ic("scissors")}</span><div><b>No clip-worthy moments found</b><span>The AI didn't rate any moment highly enough. Press Clip anyway and it looks again, closely, and makes clips from the best moments there are.</span></div>
           <button class="btn primary" data-act="clipanyway" data-j="${esc(j.id)}">${ic("scissors")}Clip anyway</button></div>`
       : j.status === "done" && !j.clips.length ? `<p class="sub">${esc(j.stage)}</p>` : ""}
-    ${j.error && j.source.manual_range ? `<div class="noclips"><div><b>Manual cut couldn't finish</b><span>${esc(j.error)}</span></div><button type="button" class="btn sm" data-act="retry-manual" data-j="${esc(j.id)}">Retry cut</button></div>` :
+    ${j.error && j.source.manual_range ? `<div class="noclips"><div><b>Manual cut couldn't finish</b><span>${refused ? "The video site refused the download. Use a local copy you have permission to edit." : esc(j.error)}</span></div><button type="button" class="btn sm" data-act="retry-manual" data-j="${esc(j.id)}">Retry cut</button></div>` :
       j.error && isYtRefused(j) ? getVid(j) :
       j.error === "Candidate quote was not found in the transcript." && j.word_count > 0 ?
         `<div class="noclips"><div><b>AI picks didn't match the transcript</b><span>Retry using the transcript already on your laptop.</span></div><button type="button" class="btn primary" data-act="retry-analysis" data-j="${esc(j.id)}">Retry clip selection</button></div>` :
@@ -6494,6 +6500,17 @@ document.addEventListener("click", async e => {
     if (a === "pickfile") return $("#file").click();
     if (a === "batch-import") return pickBatchSource(b);
     if (a === "batch-open") { const job = jobOf(d.j); if (job) return openBatchEditor(job); }
+    if (a === "batch-open-link") return openBatchFromLink(jobOf(d.j)?.source.url, b);
+    if (a === "batch-local-fallback") {
+      const job = jobOf(d.j);
+      if (!job) return;
+      const draft = job.clips.filter(c => c.batch_source_refused).map(c => ({start:c.start, end:c.end}));
+      if (!draft.length && job.source.manual_range) {
+        const [start, end] = job.source.manual_range;
+        draft.push({start, end});
+      }
+      return pickBatchSource(b, draft);
+    }
     if (a === "batch-result") { const job = jobOf(d.j); if (job) return openBatchResult(job, d.c); }
     if (a === "batch-publish") { const job = jobOf(d.j); if (job) return openBatchPublish(job, d.c); }
     if (a === "batch-retry") {
@@ -6779,9 +6796,9 @@ document.addEventListener("click", async e => {
         return await tick();
       } finally { b.disabled = false; }
     }
-    if (a === "linkframes") {
+    if (a === "linkframes" || a === "ai-link-range") {
       const link = att().links.find(item => item.id === d.id);
-      if (link) return previewLinkFrames(link);
+      if (link) return a === "linkframes" ? openBatchFromLink(link.url, b) : previewLinkFrames(link);
       return;
     }
     if (a === "risingload") {
@@ -7046,8 +7063,8 @@ document.addEventListener("click", async e => {
 
 </script>
 <script src="/assets/clip-studio.js?v=3"></script>
-<script src="/assets/local-video-controls.js?v=3"></script>
-<script src="/assets/batch.js?v=1"></script>
+<script src="/assets/local-video-controls.js?v=4"></script>
+<script src="/assets/batch.js?v=2"></script>
 <script src="/assets/tiktok-post.js?v=2"></script>
 <script>
 $("#collapseBtn").innerHTML = ic("sidebar"); $("#menuBtn").innerHTML = ic("menu");

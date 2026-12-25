@@ -4,7 +4,36 @@ function batchTime(seconds) {
   return fmtLen(Math.floor(tenths / 10)) + (tenths % 10 ? "." + tenths % 10 : "");
 }
 
-function pickBatchSource(button) {
+async function showPreparedBatch(job, draft = []) {
+  if (S.view !== "library") go("library");
+  if (!jobOf(job.id)) S.jobs.unshift(job);
+  render();
+  for (let i = 0; i < 35; i++) {
+    if (job.status === "done") {
+      if (S.view === "library" && !$("#formdlg").open) openBatchEditor(job, draft);
+      return tick();
+    }
+    if (job.status === "error") { await tick(); throw new Error(job.error || "Could not open this video."); }
+    await new Promise(resolve => setTimeout(resolve, 900));
+    job = await api(`/api/jobs/${encodeURIComponent(job.id)}`);
+  }
+  toast("Source is being prepared. Open Batch Studio from its video card when ready.", "ok");
+}
+
+async function openBatchFromLink(url, button) {
+  if (!url || button.disabled) return;
+  button.disabled = true;
+  try {
+    const job = await send("/api/jobs", {url, purpose: "batch-source"});
+    return await showPreparedBatch(job);
+  } catch (error) {
+    toast(error.message, "bad");
+  } finally {
+    button.disabled = false;
+  }
+}
+
+function pickBatchSource(button, draft = []) {
   const input = document.createElement("input");
   input.type = "file";
   input.accept = "video/*,.mkv,.mov,.mp4,.webm";
@@ -15,20 +44,7 @@ function pickBatchSource(button) {
     const original = button.innerHTML;
     const upload = {file, set pct(n) { button.textContent = `Importing ${Math.round(n)}%`; }};
     try {
-      const job = await sendBig(upload, "", {}, "batch-source");
-      go("library");
-      if (!jobOf(job.id)) S.jobs.unshift(job);
-      render();
-      for (let i = 0; i < 35; i++) {
-        const current = await api(`/api/jobs/${encodeURIComponent(job.id)}`);
-        if (current.status === "done") {
-          if (S.view === "library" && !$("#formdlg").open) openBatchEditor(current);
-          return tick();
-        }
-        if (current.status === "error") throw new Error(current.error || "Could not open this video.");
-        await new Promise(resolve => setTimeout(resolve, 1200));
-      }
-      toast("Source is being prepared. Open Batch Studio from its video card when ready.", "ok");
+      await showPreparedBatch(await sendBig(upload, "", {}, "batch-source"), draft);
     } catch (error) {
       toast(error.message, "bad");
     } finally {
@@ -39,25 +55,33 @@ function pickBatchSource(button) {
   input.click();
 }
 
-function openBatchEditor(job) {
+function openBatchEditor(job, draft = []) {
   const dlg = $("#formdlg"), duration = Number(job.duration);
   if (dlg.open || !Number.isFinite(duration) || duration < 3) return;
   const url = `/api/jobs/${encodeURIComponent(job.id)}`;
+  const linked = job.source.type === "url" && job.source.batch_source;
+  const vid = /^[A-Za-z0-9_-]{11}$/.test(job.batch_video_id || "") ? job.batch_video_id : "";
+  const embed = at => `https://www.youtube-nocookie.com/embed/${vid}?playsinline=1&start=${Math.floor(at)}`;
   const langs = Object.entries(speechLangs());
   dlg.innerHTML = `<form class="dlg batch-editor">
     <h2>Batch Studio</h2>
     <p class="help">${esc(job.title || job.source.name)} · ${fmtLen(duration)}</p>
-    <video class="batch-preview" src="${url}/batch-source" preload="metadata" controls playsinline></video>
+    ${linked ? `${vid ? `<iframe class="batch-preview" title="YouTube video preview" src="${embed(0)}" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen></iframe>`
+      : ""}<a class="lnk" href="${esc(job.source.url)}" target="_blank" rel="noopener">Open original video</a>
+      <img class="source-frame" data-remote-frame alt="Nearest timeline preview" hidden>`
+      : `<video class="batch-preview" src="${url}/batch-source" preload="metadata" controls playsinline></video>`}
     <div class="source-frame" data-poster role="img" aria-label="Approximate source frame" hidden></div>
     <p class="help" data-video-status hidden>Browser preview is unavailable for this format. Use the timeline times below.</p>
     <div class="row batch-nav">
+      ${linked && vid ? `<button class="btn sm" type="button" data-preview-time>Preview at cursor</button>` : ""}
       <button class="btn sm" type="button" data-mark="in">Set start at playhead</button>
       <button class="btn sm" type="button" data-mark="out">Set end at playhead</button>
       <label>Zoom <select name="zoom"><option value="0">Full video</option><option value="1200">20 min</option><option value="300">5 min</option><option value="60">1 min</option></select></label>
       <input name="window" type="range" min="0" max="0" step=".1" value="0" aria-label="Timeline position" disabled>
     </div>
     <div class="batch-track" aria-label="Drag on timeline to select a clip"></div>
-    <div class="row" style="justify-content:space-between"><small data-left></small><small data-time></small><small data-right></small></div>
+    <div class="row batch-timestamps" aria-hidden="true"><small data-left></small><small data-quarter></small><small data-mid></small><small data-three-quarter></small><small data-right></small></div>
+    <p class="help" data-time></p>
     <p class="help">Drag to add ranges. Drag the ends to adjust them.</p>
     <div class="batch-list"></div>
     <div class="fields">
@@ -65,14 +89,17 @@ function openBatchEditor(job) {
       <label class="f">Speech language<select name="lang">${langs.map(([id, v]) => `<option value="${esc(id)}">${esc(v.label || id)}${v.state === "ready" ? "" : " · setup required"}</option>`).join("")}</select></label>
       <label class="ck"><input name="captions" type="checkbox" ${job.batch_audio === false ? "disabled" : "checked"}> Auto-captions</label>
     </div>
+    ${linked ? `<label class="ck"><input name="authorized" type="checkbox" required> I have permission to edit this video.</label>` : ""}
     <p class="help" data-batch-status role="status"></p>
     <div class="dlg-foot"><button class="btn" type="button" data-close>Close</button><button type="submit" class="btn primary" disabled>Generate batch</button></div>
   </form>`;
-  const form = $("form", dlg), track = $(".batch-track", form), video = $("video", form);
+  const form = $("form", dlg), track = $(".batch-track", form), video = $("video", form), frame = $("iframe", form);
   const status = $("[data-batch-status]", form), submit = $("button[type=submit]", form);
   const scroller = form.elements.window;
-  const ranges = [];
+  const valid = r => r.start >= 0 && r.end <= duration + .01 && r.end - r.start >= 3 - .0001 && r.end - r.start <= 1200 + .0001;
+  const ranges = draft.filter(valid).slice(0, 8).map(r => ({start:r.start, end:r.end}));
   let windowStart = 0, windowLength = duration, playhead = 0, mark = null, drag = null, seekTimer, sending = false, sheet;
+  let remoteFrames = [];
   let requestId = crypto.randomUUID().replaceAll("-", "");
   let previousRequest;
   const xAt = time => (time - windowStart) / windowLength * 100;
@@ -94,6 +121,13 @@ function openBatchEditor(job) {
     playhead = time;
     $("[data-time]", form).textContent = batchTime(time);
     paintPoster(time);
+    if (remoteFrames.length) {
+      const originalIndex = bounded(Math.floor(time / duration * remoteFrames.length), 0, remoteFrames.length - 1);
+      const image = $("[data-remote-frame]", form);
+      if (image.getAttribute("src") !== remoteFrames[originalIndex]) image.src = remoteFrames[originalIndex];
+      image.hidden = false;
+    }
+    if (!video) return;
     clearTimeout(seekTimer);
     seekTimer = setTimeout(() => {
       if (dlg.open && form.isConnected && video.readyState && video.paused && Math.abs(video.currentTime - time) >= .1)
@@ -102,6 +136,9 @@ function openBatchEditor(job) {
   };
   function paint() {
     $("[data-left]", form).textContent = fmtLen(windowStart);
+    for (const [name, fraction] of [["quarter", .25], ["mid", .5], ["three-quarter", .75]]) {
+      $("[data-" + name + "]", form).textContent = fmtLen(windowStart + windowLength * fraction);
+    }
     $("[data-right]", form).textContent = fmtLen(windowStart + windowLength);
     const shown = drag?.index == null && drag ? [...ranges, drag.range] : ranges;
     track.innerHTML = shown.map((range, i) => {
@@ -114,7 +151,6 @@ function openBatchEditor(job) {
     $(".batch-list", form).innerHTML = ranges.map((r, i) => `<div class="row"><span>Clip ${i + 1} · ${batchTime(r.start)}–${batchTime(r.end)} (${fmtLen(r.end - r.start)})</span><button class="btn sm ghost" type="button" data-drop="${i}">Remove</button></div>`).join("");
     submit.disabled = sending || !ranges.length;
   }
-  const valid = r => r.end - r.start >= 3 - .0001 && r.end - r.start <= 1200 + .0001;
   function add(range) {
     if (!valid(range)) { status.textContent = "Each range must be 3 seconds to 20 minutes."; return; }
     if (ranges.length >= 8) { status.textContent = "Choose up to eight clips per batch."; return; }
@@ -127,7 +163,7 @@ function openBatchEditor(job) {
     const index = edge ? Number(event.target.dataset.index) : null;
     const previous = index == null ? null : {...ranges[index]};
     drag = {pointer: event.pointerId, anchor: at, index, edge, previous, range: {start: at, end: at}};
-    video.pause();
+    video?.pause();
     track.setPointerCapture(event.pointerId);
     moveHead(at);
   };
@@ -166,14 +202,14 @@ function openBatchEditor(job) {
     scroller.oninput();
   };
   scroller.oninput = () => { windowStart = Number(scroller.value); paint(); };
-  video.ontimeupdate = () => {
+  if (video) video.ontimeupdate = () => {
     if (drag || video.seeking) return;
     if (!video.paused || Math.abs(video.currentTime - playhead) < .2) {
       playhead = video.currentTime;
       $("[data-time]", form).textContent = batchTime(playhead);
     }
   };
-  video.onerror = async () => {
+  if (video) video.onerror = async () => {
     if (!dlg.open || !form.isConnected) return;
     video.hidden = true;
     const note = $("[data-video-status]", form);
@@ -198,6 +234,7 @@ function openBatchEditor(job) {
     const button = event.target.closest("button");
     if (!button || sending) return;
     if (button.hasAttribute("data-close")) dlg.close();
+    if (button.hasAttribute("data-preview-time") && frame) frame.src = embed(playhead);
     if (button.dataset.drop != null) { ranges.splice(Number(button.dataset.drop), 1); paint(); }
     if (button.dataset.mark === "in") {
       mark = Math.round(playhead * 100) / 100;
@@ -213,7 +250,8 @@ function openBatchEditor(job) {
   form.onsubmit = async event => {
     event.preventDefault();
     if (sending || !ranges.length) return;
-    const payload = {ranges, aspect: form.elements.aspect.value, captions: form.elements.captions.checked, lang: form.elements.lang.value};
+    const payload = {ranges, aspect: form.elements.aspect.value, captions: form.elements.captions.checked, lang: form.elements.lang.value,
+      ...(linked ? {authorized: form.elements.authorized.checked} : {})};
     const signature = JSON.stringify(payload);
     if (previousRequest && previousRequest !== signature) requestId = crypto.randomUUID().replaceAll("-", "");
     previousRequest = signature;
@@ -232,10 +270,23 @@ function openBatchEditor(job) {
       paint();
     }
   };
-  dlg.addEventListener("close", () => { clearTimeout(seekTimer); video.pause(); video.removeAttribute("src"); video.load(); }, {once:true});
+  dlg.addEventListener("close", () => {
+    clearTimeout(seekTimer);
+    if (frame) frame.src = "about:blank";
+    if (video) { video.pause(); video.removeAttribute("src"); video.load(); }
+  }, {once:true});
   paint();
   moveHead(0);
+  if (ranges.length < draft.length) status.textContent = "Some saved ranges do not fit this file. Review the remaining selections.";
   dlg.showModal();
+  if (linked && vid) api("/api/preview/frames?" + new URLSearchParams({url: job.source.url})).then(result => {
+    if (!dlg.open || !form.isConnected) return;
+    const frames = result.frames || [];
+    if (frames.length <= 12 && frames.every(src => /^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(src))) {
+      remoteFrames = frames;
+      moveHead(playhead);
+    }
+  }).catch(() => {});
 }
 
 function openBatchResult(job, cid) {
