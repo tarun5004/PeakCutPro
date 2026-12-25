@@ -21,6 +21,7 @@ def _mine() -> list:
     return [p for p in _posts if p.get("user") == u]
 OPEN = ("scheduled", "posting")
 DELIVERED = ("posted", "draft")
+_PRIVATE_POST = ("user", "yt_session", "yt_clip_version")
 
 
 def _save():
@@ -558,7 +559,7 @@ def posted() -> int:
 
 def _row(p, names) -> dict:
     """One post as the schedule shows it: never the owner's id, plus the clip's cover picture when it still exists."""
-    r = {k: v for k, v in p.items() if k not in ("user", "remote_id", "tries", "waited", "yt_session", "yt_clip_version")}
+    r = {k: v for k, v in p.items() if k not in _PRIVATE_POST + ("remote_id", "tries", "waited")}
     r["creator_name"] = names.get(p.get("creator"), "")
     r["at"] = _at(p)
     job = jobs.get(p["job"])
@@ -611,7 +612,7 @@ def overview() -> dict:
     names = {c["id"]: c["name"] for c in all_cs}
     queue = sorted((p for p in _posts if p["status"] in OPEN), key=lambda p: p["due_at"])
     done = sorted((p for p in _posts if p["status"] in DELIVERED + ("failed",)), key=_at, reverse=True)[:15]
-    show = [{**{k: v for k, v in p.items() if k != "user"}, "creator_name": names.get(p["creator"], "")} for p in queue + done]
+    show = [{**{k: v for k, v in p.items() if k not in _PRIVATE_POST}, "creator_name": names.get(p["creator"], "")} for p in queue + done]
     # last 14 days, oldest first, for the home graph
     days = [_day(time.time() - 86400 * i) for i in range(13, -1, -1)]
     made, posted, views = {d: 0 for d in days}, {d: 0 for d in days}, {d: 0 for d in days}

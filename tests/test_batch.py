@@ -65,9 +65,9 @@ class BatchTests(unittest.TestCase):
         self.assertEqual(job["status"], "done")
         return job
 
-    def enqueue(self, job, ranges, *, title, captions):
+    def enqueue(self, job, ranges, *, title, captions, aspect="16:9"):
         body = {"id": title * 32, "ranges": [{"start": a, "end": b} for a, b in ranges],
-                "aspect": "16:9", "captions": captions, "lang": "en"}
+                "aspect": aspect, "captions": captions, "lang": "en"}
         url = f"/api/jobs/{job['id']}/batch"
         response = self.client.post(url, json=body)
         self.assertEqual(response.status_code, 200, response.text)
@@ -112,7 +112,7 @@ class BatchTests(unittest.TestCase):
         job = self.import_file(self.source("speech-fixture.mp4", 8, audio=True))
         with patch.object(transcribe, "model_ready", return_value=True), \
              patch.object(transcribe, "transcribe", return_value=[{"w": "Fixture", "s": .25, "e": .7}]) as asr:
-            clips = self.enqueue(job, [(1, 4), (4, 7)], title="b", captions=True)
+            clips = self.enqueue(job, [(1, 4), (4, 7)], title="b", captions=True, aspect="9:16")
         self.assertEqual(asr.call_count, 2)
         self.assertTrue(all(len(call.args[0]) <= 3 * 16000 for call in asr.call_args_list))
         for clip in clips:
@@ -120,6 +120,8 @@ class BatchTests(unittest.TestCase):
             srt = self.client.get(f"/api/jobs/{job['id']}/batch/{clip['id']}/captions")
             self.assertEqual(srt.status_code, 200)
             self.assertIn("00:00:00,250 --> 00:00:00,700", srt.text)
+            probe = media.probe(Path(job["dir"]) / "clips" / clip["file"])
+            self.assertEqual((probe["width"], probe["height"]), (720, 1280))
         selection = {"job": job["id"], "clips": [c["id"] for c in clips], "accounts": ["yt"], "authorized": True}
         with patch.object(accounts, "get", return_value={"id": "yt", "platform": "youtube", "name": "Channel"}), \
              patch.object(posting, "_posts", []):
@@ -128,6 +130,10 @@ class BatchTests(unittest.TestCase):
             self.assertEqual(first.status_code, 200, first.text)
             self.assertEqual(first.json()["queued"], 2)
             self.assertEqual(self.client.post("/api/posts/batch", json=selection).json()["queued"], 0)
+            posting._posts[0]["yt_session"] = "private-upload-session"
+            with ctx.as_user(job["user"]):
+                self.assertNotIn("yt_session", posting.overview()["posts"][0])
+                self.assertNotIn("yt_session", posting._row(posting._posts[0], {}))
 
     def test_youtube_resume_streams_only_unaccepted_bytes(self):
         path = Path(ROOT.name) / "transfer-fixture.bin"
