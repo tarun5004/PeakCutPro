@@ -27,6 +27,7 @@ class _FairQueue:
         self.epoch = 0                        # goes up whenever the line moves
         self._pos = (0.0, {})
         self.running = 0                      # videos being worked on right now
+        self.exporting_batch = False
         self.last_start = 0.0
         self.held = False                     # videos are waiting only because the machine is near full
 
@@ -40,6 +41,8 @@ class _FairQueue:
     def done(self, jid=None):
         with self.cv:
             self.running = max(0, self.running - 1)
+            if self.running == 0:
+                self.exporting_batch = False
             self.cv.notify_all()
 
     def put(self, item, user=None):
@@ -61,7 +64,8 @@ class _FairQueue:
                     self.epoch += 1
                     return self.quick.popleft()
                 if not quick_only and self.turn:
-                    if self._room():
+                    next_is_batch = self.lines[self.turn[0]][0][0] == "batch-export"
+                    if not self.exporting_batch and (self.running == 0 if next_is_batch else self._room()):
                         break
                     if not self.held:
                         self.held = True
@@ -76,6 +80,7 @@ class _FairQueue:
             self.last_start = time.time()
             user = self.turn.popleft()
             item = self.lines[user].popleft()
+            self.exporting_batch = item[0] == "batch-export"
             if self.lines[user]:
                 self.turn.append(user)
             else:
@@ -318,7 +323,9 @@ def _load_file(f: Path, uid: str):
             c["status"] = "rendering" if c["studio_pending"]["kind"] == "export" else "done"
             continue
         if c.get("status") in ("rendering", "queued"):
-            if job.get("attach"):
+            if c.get("batch_id"):
+                c.update(status="queued", prog=None)
+            elif job.get("attach"):
                 c["status"] = "queued"  # the recording is still going: live.attach finishes these
             elif buffered and not c.get("src"):
                 c["status"] = "queued"  # the stream is still on disk: live.recover() finishes these
@@ -406,7 +413,7 @@ def create(source: dict, options: dict, enqueue=True, creator=None, kind="video"
     picked = clean_options(options)
     opts = {**base, **picked}
     from . import processing_options
-    speech_snapshot = None if source.get("manual_range") else processing_options.snapshot(opts)
+    speech_snapshot = None if source.get("manual_range") or source.get("batch_source") else processing_options.snapshot(opts)
     # the look of its clips: the template picked for this video, else the streamer's, else the account's default
     chosen = opts.get("template")
     if chosen == "auto":
@@ -1426,6 +1433,9 @@ def _analysis_provider():
 
 
 def _run_job(job):
+    if job["source"].get("batch_source"):
+        from . import batch
+        return batch.prepare(job)
     if job["source"].get("manual_range"):
         from . import source_edit
         return source_edit.render_link(job)
@@ -1849,13 +1859,16 @@ def _worker(quick_only=False):
             continue
         job = _jobs.get(a)
         if not job:
-            if kind in ("job", "clip-studio", "source-edit"):
+            if kind in ("job", "clip-studio", "source-edit", "batch-export"):
                 _q.done(a)
             continue
         token = ctx._uid.set(job["user"])  # everything this job does runs as its owner
         try:
             if kind == "job":
                 _run_job(job)
+            elif kind == "batch-export":
+                from . import batch
+                batch.run(job, cid)
             elif kind == "source-edit":
                 from . import source_edit
                 if cid is None:
@@ -1901,7 +1914,7 @@ def _worker(quick_only=False):
                 creators.log(job["creator"], f"Video failed: {safe.friendly(e)[:200]}")
         finally:
             ctx._uid.reset(token)
-            if kind in ("job", "clip-studio", "source-edit"):
+            if kind in ("job", "clip-studio", "source-edit", "batch-export"):
                 _q.done(a)
 
 
@@ -1917,6 +1930,8 @@ def _pick_up_after_restart():
             if clip.get("studio_pending"):
                 from . import clipstudio_jobs
                 clipstudio_jobs.enqueue(j, clip)
+        for bid in dict.fromkeys(c["batch_id"] for c in j["clips"] if c.get("batch_id") and c["status"] == "queued"):
+            _q.put(("batch-export", j["id"], bid), user=j["user"])
         hands = {clip["id"] for clip in j["clips"] if clip.get("hand")}
         for cid in j.pop("remake", []):
             if cid in hands:

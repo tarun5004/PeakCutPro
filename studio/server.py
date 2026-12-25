@@ -26,6 +26,7 @@ from . import admin as admins
 from . import campaigns, discover
 from . import account, load, shortcut, updates
 from . import clipstudio, clipstudio_api, clipstudio_jobs, editor, editor_api, live_controls_api, source_edit
+from . import batch
 from . import (accounts, ai, alerts, auth, brain, config, creators, ctx, db, jobs, live, media, posting,
                profiles, render, safe, templates, transcribe, usage)
 
@@ -43,6 +44,7 @@ app = FastAPI(title="PeakCutPro", docs_url=None, redoc_url=None, openapi_url=Non
 app.include_router(editor_api.router)
 app.include_router(clipstudio_api.router)
 app.include_router(source_edit.router)
+app.include_router(batch.router)
 app.include_router(live_controls_api.router)
 WEB = config.ROOT / "web"
 OPEN = ("/api/auth/", "/pub/", "/api/public", "/auth/google/", "/auth/verify", "/brand/", "/assets/", "/webhooks/meta/", "/healthz", "/readyz", "/favicon.ico", "/robots.txt", "/sitemap.xml")
@@ -1224,7 +1226,9 @@ def upload_start(body: dict = Body(...)):
     _need_verified()
     _job_slots()
     _quota()
-    _need_ai()                                   # no working AI key, no clipping
+    batch_source = body.get("purpose") == "batch-source"
+    if not batch_source:
+        _need_ai()
     _throttle("upstart:" + ctx.uid(), 30, 600)
     name, ext = _upload_name(body.get("name"))
     if ext not in VIDEO_TYPES:
@@ -1236,6 +1240,8 @@ def upload_start(body: dict = Body(...)):
         raise HTTPException(413, f"That file is too big. The limit is {config.MAX_UPLOAD_MB} MB.")
     if _disk.get(ctx.uid(), (0, 0))[1] + size > config.MAX_USER_GB * 1e9:
         raise HTTPException(507, "There isn't room for this file in your storage. Delete some older videos to make room.")
+    if batch_source and shutil.disk_usage(config.TMP_DIR).free - 2 * size < load.MIN_FREE_DISK_GB * 1e9:
+        raise HTTPException(507, "There isn't enough room to receive and assemble this source video.")
     creator = str(body.get("creator") or "")
     if creator and not creators.get(creator):
         raise HTTPException(404, "No such streamer")
@@ -1260,12 +1266,12 @@ def upload_start(body: dict = Body(...)):
             pass
     if mine >= config.MAX_ACTIVE_JOBS_PER_USER:
         raise HTTPException(429, f"You already have {mine} uploads in progress. Let one finish first.")
-    part = config.UPLOAD_PART_MB * 1024 * 1024
+    part = min(16, config.UPLOAD_PART_MB) * 1024 * 1024 if batch_source else config.UPLOAD_PART_MB * 1024 * 1024
     upid = os.urandom(12).hex()
     d = _up_root() / f"up-{upid}"
     d.mkdir()
     meta = {"user": ctx.uid(), "name": name, "ext": ext, "size": size, "part": part, "parts": -(-size // part),
-            "options": opts, "creator": creator, "t": time.time()}
+            "options": opts, "creator": creator, "t": time.time(), "batch_source": batch_source}
     (d / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
     return {"id": upid, "part": part, "parts": meta["parts"]}
 
@@ -1308,10 +1314,15 @@ def upload_finish(upid: str):
             raise HTTPException(409, f"Piece {missing[0] + 1} of {meta['parts']} has not arrived yet.")
         if sum(p.stat().st_size for p in parts) != meta["size"]:
             raise HTTPException(400, "The pieces do not add up to the file.")
+        if meta.get("batch_source") and shutil.disk_usage(config.TMP_DIR).free - meta["size"] < load.MIN_FREE_DISK_GB * 1e9:
+            raise HTTPException(507, "Free up disk space to finish assembling the source video.")
         try:
             with _create_lock:
                 _job_slots()
-                job = jobs.create({"type": "file", "path": "", "name": meta["name"]}, meta["options"], enqueue=False,
+                source = {"type": "file", "path": "", "name": meta["name"]}
+                if meta.get("batch_source"):
+                    source["batch_source"] = True
+                job = jobs.create(source, meta["options"], enqueue=False,
                                   creator=meta["creator"] or None)
         except (ValueError, TypeError):
             raise HTTPException(400, "Those options aren't valid.")
@@ -1322,7 +1333,10 @@ def upload_finish(upid: str):
                     with p.open("rb") as src:
                         shutil.copyfileobj(src, out, 4 * 1024 * 1024)
         except OSError:
-            jobs.delete(job["id"])
+            if meta.get("batch_source"):
+                jobs._set(job, status="error", stage="Upload was interrupted", error="There wasn't room to save this file.")
+            else:
+                jobs.delete(job["id"])
             raise HTTPException(507, "There wasn't room to save this file. Delete some older videos and try again.")
         shutil.rmtree(d, ignore_errors=True)
     _disk.pop(ctx.uid(), None)

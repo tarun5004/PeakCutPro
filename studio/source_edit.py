@@ -220,9 +220,9 @@ def _words(job, start, end):
     return words
 
 
-def _new_clip(job, start, end, heading):
+def _new_clip(job, start, end, heading, *, words=None):
     opts = job.get("options") or {}
-    speech = " ".join(w["w"] for w in _words(job, start, end)[:8])
+    speech = " ".join(w["w"] for w in (_words(job, start, end) if words is None else words)[:8])
     title = (speech or job.get("title") or "Manual clip")[:100]
     existing = {clip["id"] for clip in job["clips"]}
     n = len(existing) + 1
@@ -342,7 +342,7 @@ def render_storyboard(job):
         if source is None:
             raise ValueError("The original video is no longer saved.")
         _check_free(job, 4 * 1024**2)
-        duration = min(float(job["duration"]), media.probe(source)["duration"])
+        duration = min(float(job["duration"]), media.probe(source, require_audio=False)["duration"])
         if not math.isfinite(duration) or duration <= 0:
             raise ValueError("Could not read the duration of the source video.")
         count = min(COLS * ROWS, max(1, math.ceil(duration)))

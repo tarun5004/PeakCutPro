@@ -394,7 +394,7 @@ def asset_path(pid, aid):
     return path
 
 
-def probe_media(path, kind):
+def probe_media(path, kind, *, max_duration=MAX_DURATION):
     """Read stream metadata locally, including videos which have no audio stream."""
     if kind not in ("video", "audio"):
         raise ValueError("Asset kind must be video or audio.")
@@ -412,7 +412,7 @@ def probe_media(path, kind):
         if (kind == "video" and not video) or (kind == "audio" and (not audio or video)):
             raise ValueError("Choose a video file for the source or an audio-only file for music.")
         duration = float(data.get("format", {}).get("duration", (video or {}).get("duration", 0)))
-        _number(duration, .001, MAX_DURATION if kind == "video" else math.inf, "Media duration in seconds")
+        _number(duration, .001, max_duration if kind == "video" else math.inf, "Media duration in seconds")
         width, height = (int(video["width"]), int(video["height"])) if video else (0, 0)
         if video:
             if width < 16 or height < 16 or width * height > 3840 * 2160:
