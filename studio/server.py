@@ -25,7 +25,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 from . import admin as admins
 from . import campaigns, discover
 from . import account, load, shortcut, updates
-from . import editor, editor_api
+from . import clipstudio, clipstudio_api, clipstudio_jobs, editor, editor_api, live_controls_api, source_edit
 from . import (accounts, ai, alerts, auth, brain, config, creators, ctx, db, jobs, live, media, posting,
                profiles, render, safe, templates, transcribe, usage)
 
@@ -41,12 +41,16 @@ def _quiet(fn):
 
 app = FastAPI(title="PeakCutPro", docs_url=None, redoc_url=None, openapi_url=None)
 app.include_router(editor_api.router)
+app.include_router(clipstudio_api.router)
+app.include_router(source_edit.router)
+app.include_router(live_controls_api.router)
 WEB = config.ROOT / "web"
 OPEN = ("/api/auth/", "/pub/", "/api/public", "/auth/google/", "/auth/verify", "/brand/", "/assets/", "/webhooks/meta/", "/healthz", "/readyz", "/favicon.ico", "/robots.txt", "/sitemap.xml")
 PAGES = {"/": "landing.html", "/login": "auth.html", "/signup": "auth.html", "/reset": "reset.html",
          "/privacy": "legal.html", "/terms": "legal.html", "/acceptable-use": "legal.html",
          "/data-deletion": "legal.html"}
 VIDEO_TYPES = {".mp4", ".mov", ".mkv", ".webm", ".m4v", ".ts", ".flv"}
+CLIP_STUDIO_WRITE = re.compile(r"/api/jobs/[\w-]+/clips/[\w-]+/studio(?:/(music|image))?")
 CSP = ("default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
        "font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; media-src 'self' blob:; connect-src 'self'; "
        "frame-src https://player.twitch.tv https://www.youtube-nocookie.com https://player.kick.com; "
@@ -107,6 +111,9 @@ def _startup():
     editor_tasks.start()
     live.start()
     posting.start()
+    if config.env("PEAKCUT_AZURE_STORAGE_ACCOUNT"):
+        from .azure_runtime import start_activity_watch
+        start_activity_watch(lambda: not _nothing_running())
     updates.note_version(used_before=any(config.USERS_DIR.glob("*/*")))
     updates.start(idle=_nothing_running)   # looks for a newer PeakCut every minute, in the background
     discover.warm_up()
@@ -139,6 +146,10 @@ class Gate:
             piece = method == "PUT" and path.startswith("/api/upload/")
             cap = ((min(config.MAX_UPLOAD_MB, config.UPLOAD_PART_MB) if piece else config.MAX_UPLOAD_MB) + 8) * 1024 * 1024 \
                 if path == "/api/upload" or piece else 256 * 1024
+            clip_write = CLIP_STUDIO_WRITE.fullmatch(path) if method == "POST" else None
+            if clip_write:
+                asset_mb = {"music": clipstudio.MUSIC_MAX_MB, "image": clipstudio.IMG_MAX_MB}.get(clip_write[1])
+                cap = (asset_mb + 1 if asset_mb else 1) * 1024 * 1024
             if path.startswith("/api/studio/"):
                 cap = editor.MAX_PROJECT_BYTES
                 if method == "POST" and re.fullmatch(r"/api/studio/projects/[a-f0-9]{32}/assets", path):
@@ -530,7 +541,8 @@ def admin_page(request: Request, rest: str = ""):
 
 def _studio_busy(uid=None) -> bool:
     from . import editor_tasks
-    return editor.intake_busy(uid) or editor_tasks.busy(uid)
+    return (editor.intake_busy(uid) or editor_tasks.busy(uid) or clipstudio_jobs.busy(uid)
+            or source_edit.busy(uid=uid))
 
 
 def _nothing_running() -> bool:
@@ -798,6 +810,7 @@ def status(request: Request):
     return {"user": auth.public(me_), "update": updates.latest() if me_.is_admin else None, "updater": updates.state() if me_.is_admin and (updates.latest() or updates.auto_on()) else None,
             "updated": updates.updated() if me_.is_admin else None, "accounts": config.ACCOUNTS, "disk_full": load.disk_full(), "no_ffmpeg": bool(_tools.missing()), "links": {"repo": config.REPO_URL, "follow": config.FOLLOW_URL}, "ai": usage.brief(), "unread": notices.unread(),
             "tour": not accounts.settings()["tour_done"], "ask_rating": _ask_rating(),
+            "on_demand": bool(config.env("PEAKCUT_AZURE_STORAGE_ACCOUNT")),
             "youtube": accounts.youtube_ready(), "connect": {p: accounts.can_connect(p) and (accounts.app_open(p) or bool(getattr(me_, "is_admin", False))) for p in accounts.PLATFORM_NAMES}, "open": {p: accounts.can_connect(p) and accounts.app_open(p) for p in accounts.PLATFORM_NAMES}, "max_upload_mb": config.MAX_UPLOAD_MB, "upload_part_mb": config.UPLOAD_PART_MB, "max_batch": config.MAX_ACTIVE_JOBS_PER_USER,
             "styles": {k: v["label"] for k, v in render.STYLES.items()}, "layouts": render.LAYOUTS, "speech": _speech_brief(),
             "cap_langs": brain.CAP_LANGS,
@@ -1329,6 +1342,29 @@ def cancel_job(jid: str):
         raise HTTPException(400, str(e))
 
 
+@app.post("/api/jobs/{jid}/retry")
+def retry_video(jid: str):
+    job = _job_or_404(jid)
+    _need_verified()
+    _need_ai()
+    _job_slots()
+    _quota()
+    restore_analysis = (job.get("error") == "Candidate quote was not found in the transcript."
+                        and (jobs.job_dir(jid) / "words.json").is_file())
+    if not restore_analysis and (job.get("source", {}).get("type") != "url" or not jobs.retained_url_video(job)):
+        raise HTTPException(409, "This video has no completed local copy. Upload the file to continue.")
+    with jobs._lock:
+        if job["status"] != "error" or account._busy(job) or any(c["status"] == "done" for c in job["clips"]):
+            raise HTTPException(409, "Only a failed video without finished clips can be retried here.")
+        job["options"].pop("force", None)
+        if restore_analysis:
+            job["resume"] = True
+        stage = "Waiting to retry clip selection" if restore_analysis else "Waiting to use the saved video"
+        job.update(status="queued", stage=stage, progress=0.0, error=None)
+        jobs.enqueue(job)
+    return jobs.public(job)
+
+
 @app.post("/api/jobs/{jid}/clip-anyway")
 def clip_anyway(jid: str):
     """The AI found nothing clip-worthy: look again, and this time take the best moments there are. The transcript
@@ -1357,6 +1393,8 @@ def clip_anyway(jid: str):
 
 @app.post("/api/jobs/{jid}/clips/{cid}/render")
 def rerender(jid: str, cid: str, body: dict = Body(...)):
+    if jobs.retention_busy(_job_or_404(jid)):
+        raise HTTPException(409, "Wait for this video to finish freeing space.")
     job = _job_or_404(jid)
     clip = next((c for c in job["clips"] if c["id"] == cid), None)
     if not clip:
@@ -1433,6 +1471,8 @@ def edit_clip_text(jid: str, cid: str, body: dict = Body(...)):
 
 @app.post("/api/jobs/{jid}/clips/{cid}/copy")
 def copy_clip(jid: str, cid: str, body: dict = Body(...)):
+    if jobs.retention_busy(_job_or_404(jid)):
+        raise HTTPException(409, "Wait for this video to finish freeing space.")
     job = _job_or_404(jid)
     clip = next((c for c in job["clips"] if c["id"] == cid), None)
     if not clip:
@@ -1449,13 +1489,14 @@ def copy_clip(jid: str, cid: str, body: dict = Body(...)):
 
 @app.delete("/api/jobs/{jid}")
 def delete_job(jid: str, keep_clips: int = 0):
-    job = _job_or_404(jid)
-    if job["status"] in ("queued", "running", "live") or jid in live.SESSIONS:
-        raise HTTPException(409, "This is still being worked on. Stop it or wait for it to finish first.")
-    if keep_clips:
-        account.drop_video(jid)              # the video goes, the clips made from it stay
-    else:
-        jobs.delete(jid)
+    with jobs._lock:
+        job = _job_or_404(jid)
+        if account._busy(job) or clipstudio_jobs.busy(job["user"]):
+            raise HTTPException(409, "This is still being worked on. Stop it or wait for it to finish first.")
+        if keep_clips:
+            account.drop_video(jid)              # the video goes, the clips made from it stay
+        else:
+            jobs.delete(jid)
     return {"ok": True, "kept": bool(keep_clips)}
 
 
@@ -1531,11 +1572,12 @@ def delete_my_account(request: Request, body: dict = Body(...)):
 
 @app.get("/media/{jid}/{name}")
 def media_file(jid: str, name: str, download: int = 0):
-    if not re.fullmatch(r"[\w\-]+\.(mp4|jpg)", name):
-        raise HTTPException(404)
     job = _job_or_404(jid)
-    f = Path(job["dir"]) / "clips" / name
-    if not f.is_file():
+    if re.fullmatch(r"[\w\-]+\.(mp4|jpg)", name) and not name.endswith("-raw.mp4"):
+        f = Path(job["dir"]) / "clips" / name
+    else:
+        f = clipstudio.media_path(job, name)
+    if f is None or not f.is_file():
         raise HTTPException(404)
     save_as = name
     if download and name.endswith(".mp4"):
@@ -2280,10 +2322,10 @@ def clip_now(jid: str, body: dict = Body(...)):
     if not s or s.ended:
         raise HTTPException(404, "This recording has already ended")
     _throttle("clipnow:" + ctx.uid(), 6, 60, "Give it a moment: your last clips are still being made.")
-    if len(s.manual) >= 3:
-        raise HTTPException(429, "Give it a moment: your last clips are still being made.")
     try:
         s.clip_last(max(5, min(180, float(body.get("seconds", 30)))))
+    except live.ManualQueueFull as e:
+        raise HTTPException(429, str(e)) from None
     except (ValueError, TypeError) as e:
         raise HTTPException(400, str(e))
     return {"ok": True}
@@ -2420,6 +2462,15 @@ async def meta_removal(request: Request):
 
 
 # ================================================================ posting, accounts, settings
+@app.get("/api/rising")
+def rising_now():
+    from . import rising
+    _throttle("rising:" + ctx.uid(), 12, 900)
+    clipped = {rising.video_id(j.get("source", {}).get("url") or "") for j in jobs.all_jobs()
+               if j["user"] == ctx.uid() and any(c.get("status") == "done" for c in j["clips"])}
+    return rising.mine(clipped)
+
+
 @app.get("/api/overview")
 def overview():
     return posting.overview()
@@ -2521,7 +2572,32 @@ def _on_this_computer(request: Request) -> bool:
 def storage_get(request: Request):
     from . import storage
     _admin(request)
-    return storage.info(_on_this_computer(request))
+    return {**storage.info(_on_this_computer(request)), "keep_hours": jobs.keep_hours()}
+
+
+@app.put("/api/storage/keep")
+def storage_keep(request: Request, body: dict = Body(...)):
+    _admin(request)
+    hours = body.get("hours")
+    if hours and body.get("confirmed") is not True:
+        raise HTTPException(400, "Confirm when the original videos should be removed.")
+    try:
+        return {"keep_hours": jobs.set_keep_hours(hours)}
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from None
+
+
+@app.post("/api/jobs/{jid}/slim")
+def job_slim(jid: str, body: dict = Body(...)):
+    if body.get("confirmed") is not True:
+        raise HTTPException(400, "Confirm removal of the full video first.")
+    _throttle("slim:" + ctx.uid(), 8, 600)
+    try:
+        return {"bytes": jobs.slim_source(_job_or_404(jid))}
+    except account.Busy as e:
+        raise HTTPException(409, str(e)) from None
+    except (ValueError, RuntimeError, OSError) as e:
+        raise HTTPException(400, safe.friendly(e)) from None
 
 
 @app.post("/api/storage/open")
@@ -2555,11 +2631,11 @@ def storage_put(request: Request, body: dict = Body(...)):
     try:
         if body.get("cancel"):
             storage.cancel_change()
-            return storage.info(_on_this_computer(request))
+            return {**storage.info(_on_this_computer(request)), "keep_hours": jobs.keep_hours()}
         storage.change(str(body.get("path") or ""), bool(body.get("move", True)))
     except ValueError as e:
         raise HTTPException(400, str(e))
-    return storage.info(_on_this_computer(request))
+    return {**storage.info(_on_this_computer(request)), "keep_hours": jobs.keep_hours()}
 
 
 @app.get("/api/apps")
@@ -2578,6 +2654,15 @@ def apps_put(request: Request, body: dict = Body(...)):
         raise HTTPException(400, str(e))
 
 
+@app.get("/api/accounts/{aid}/tiktok")
+def tiktok_account_info(aid: str):
+    _throttle("tiktok-options:" + ctx.uid(), 12, 120)
+    try:
+        return accounts.tiktok_info(aid)
+    except (ValueError, RuntimeError) as e:
+        raise HTTPException(400, safe.friendly(e)) from None
+
+
 @app.post("/api/posts")
 def add_posts(body: dict = Body(...)):
     job = jobs.get(str(body.get("job")))
@@ -2585,7 +2670,8 @@ def add_posts(body: dict = Body(...)):
     if not clip or clip.get("status") != "done":
         raise HTTPException(404, "That clip is not ready")
     try:
-        made = posting.enqueue(job, clip, [str(a) for a in body.get("accounts", [])][:20], now=bool(body.get("now")), at=body.get("at"), day=body.get("day"))
+        made = posting.enqueue(job, clip, [str(a) for a in body.get("accounts", [])][:20], now=bool(body.get("now")),
+                               at=body.get("at"), day=body.get("day"), tiktok=body.get("tiktok"))
     except ValueError as e:
         raise HTTPException(400, str(e))
     if not made:

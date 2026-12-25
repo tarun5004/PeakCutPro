@@ -4,8 +4,8 @@
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>PeakCutPro Studio</title>
 <link rel="icon" href="/brand/favicon.svg?v=studio1" type="image/svg+xml">
-<link rel="stylesheet" href="/assets/studio.css?v=20261201-4">
-<script defer src="/assets/studio.js?v=20261201-4"></script>
+<link rel="stylesheet" href="/assets/studio.css?v=20261223-2">
+<script defer src="/assets/studio.js?v=20261223-1"></script>
 </head>
 <body>
 <header class="topbar">
@@ -19,7 +19,7 @@
 <div id="stale-banner" class="warning" role="alert" hidden>This project changed on the server. Your draft is preserved. <button id="reload-project">Reload server version…</button><button id="download-draft">Download my draft</button></div>
 <div class="workspace">
   <aside class="library panel">
-    <a class="back" href="/app">← Back to videos</a>
+    <a class="back" href="/app">← Back to videos</a> <a class="back" href="/app/studio/clips">Clip Studio</a>
     <div class="panel-title"><h1>Project library</h1><button id="new-project" class="small" title="Create a new project">＋ New</button></div>
     <div id="project-list" aria-label="Saved projects"><p class="muted">Loading projects…</p></div>
     <section class="media-section"><div class="panel-title"><h2>Source media</h2><span class="muted">01</span></div>
@@ -72,7 +72,7 @@
     <details open><summary>Selected segment <span id="selected-label"></span></summary>
       <div id="segment-fields"><div class="fields two"><label>Source in (seconds)<input id="segment-in" type="number" min="0" step="0.001"></label><label>Source out (seconds)<input id="segment-out" type="number" min="0" step="0.001"></label></div>
       <div class="fields two"><label>Crop X (0–1)<input id="crop-x" type="number" min="0" max="1" step="0.01"></label><label>Crop Y (0–1)<input id="crop-y" type="number" min="0" max="1" step="0.01"></label><label>Crop width (0–1)<input id="crop-w" type="number" min="0.001" max="1" step="0.01"></label><label>Crop height (0–1)<input id="crop-h" type="number" min="0.001" max="1" step="0.01"></label></div>
-      <label>Original audio volume <input id="segment-volume" type="range" min="0" max="2" step="0.05"></label><div class="button-row"><button id="move-left">← Move earlier</button><button id="move-right">Move later →</button><button id="restore-segment">Full source</button></div></div>
+      <label>Original audio volume <input id="segment-volume" type="range" min="0" max="2" step="0.05"></label><div class="button-row"><button id="move-left">← Move earlier</button><button id="move-right">Move later →</button><button id="restore-segment" title="Replace this segment’s trim with the full source">Reset trim</button></div></div>
       <p id="no-segment" class="muted">Select a segment, or restore the source below.</p><button id="add-source-segment">＋ Add full source segment</button>
     </details>
     <details open><summary>Captions <span id="word-count" class="muted">0 words</span></summary>

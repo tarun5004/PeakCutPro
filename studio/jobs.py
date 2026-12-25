@@ -6,6 +6,7 @@ import math
 import queue
 import re
 import shutil
+import subprocess
 import threading
 import time
 import traceback
@@ -92,7 +93,8 @@ class _FairQueue:
                 nxt = []
                 for u in order:
                     if depth < len(lines[u]):
-                        out[lines[u][depth][1]] = n
+                        if lines[u][depth][0] == "job":
+                            out[lines[u][depth][1]] = n
                         n += 1
                         if depth + 1 < len(lines[u]):
                             nxt.append(u)
@@ -132,6 +134,9 @@ def clean_options(options) -> dict:
                 raise ValueError('Choose a supported content profile.')
             out[k] = v
             continue
+        if k == "focus":
+            out[k] = " ".join(v.split())[:120] if isinstance(v, str) else ""
+            continue
         if k == "captions":
             if not isinstance(v, bool):
                 raise ValueError("Captions must be on or off.")
@@ -169,7 +174,7 @@ def job_dir(jid) -> Path:
     return Path(_jobs[jid]["dir"])
 
 
-HIDDEN = ("dir", "user", "source_path", "recover", "live_state")
+HIDDEN = ("dir", "user", "source_path", "recover", "live_state", "source_storyboard_error_at", "source_storyboard_pending")
 
 
 def public(job) -> dict:
@@ -178,6 +183,15 @@ def public(job) -> dict:
     out["source"] = {k: v for k, v in job["source"].items() if k != "path"}
     out["clips"] = [{k: v for k, v in c.items() if k not in ("src", "fixed_words", "fixed_for", "heard", "trans_words", "trans_for")}
                     for c in job["clips"] if c.get("status") != "dropped"]
+    for clip in out["clips"]:
+        for private in ("studio_pending", "studio_assets", "studio_cam", "studio_layer_error"):
+            clip.pop(private, None)
+        if clip.get("layers"):
+            from . import clipstudio_jobs
+            clip["layers"] = {"file": clip["layers"]["file"], "ok": clipstudio_jobs._ready(job, clip)}
+    if job.get("kind") != "live" and job.get("status") in ("done", "error"):
+        from . import source_edit
+        out["kept"] = source_edit.kept(job)
     ai = job.get("ai") or {}
     out["ai"] = {"tokens": ai.get("tokens", 0), "note": ai.get("note", ""), "used": bool(ai.get("model"))}   # never the model, never raw errors
     if job.get("status") == "queued":
@@ -254,7 +268,7 @@ def cancel(job) -> dict:
         raise ValueError("Only a video that is still being made can be cancelled.")
     job["cancel_asked"] = True
     for c in job["clips"]:
-        if c.get("status") in ("queued", "rendering"):
+        if c.get("status") in ("queued", "rendering") and not c.get("studio_pending"):
             c.update(status="dropped", error=None)        # not made: gone, not shown as a failed clip
     _set(job, status="error", error=CANCELLED, stage="Cancelled", _final=True)
     return job
@@ -299,6 +313,9 @@ def _load_file(f: Path, uid: str):
         c.setdefault("captions", job["options"]["captions"])
         if c.get("src"):
             c["src"] = _remap(c["src"], f.parent / "clips")
+        if c.get("studio_pending"):
+            c["status"] = "rendering" if c["studio_pending"]["kind"] == "export" else "done"
+            continue
         if c.get("status") in ("rendering", "queued"):
             if job.get("attach"):
                 c["status"] = "queued"  # the recording is still going: live.attach finishes these
@@ -307,7 +324,7 @@ def _load_file(f: Path, uid: str):
                 job["recover"] = True
             elif job.get("resume"):
                 c["status"] = "queued"  # the video is being picked up again: this clip is made then
-            elif job.get("kind") != "live" and (f.parent / "words.json").is_file():
+            elif job.get("kind") != "live" and (c.get("hand") or (f.parent / "words.json").is_file()):
                 c["status"] = "queued"  # a single clip being re-made: jobs.start() makes it again
                 job.setdefault("remake", []).append(c["id"])
             else:
@@ -390,7 +407,17 @@ def create(source: dict, options: dict, enqueue=True, creator=None, kind="video"
     from . import processing_options
     speech_snapshot = processing_options.snapshot(opts)
     # the look of its clips: the template picked for this video, else the streamer's, else the account's default
-    opts["template"], opts["look"] = templates.pick(opts.get("template"), c)
+    chosen = opts.get("template")
+    if chosen == "auto":
+        from . import content_profiles
+        category = opts.get("content_profile")
+        if category in (None, "auto"):
+            title = source.get("title") or source.get("name") or ""
+            category = content_profiles.classify(str(title))["resolved"]
+        chosen = {"podcast": "b-podcast", "lecture": "b-clean", "news": "b-clean",
+                  "spiritual": "b-minimal", "music": "b-minimal", "sports": "b-full",
+                  "gaming": "b-hype"}.get(category)
+    opts["template"], opts["look"] = templates.pick(chosen, c)
     if picked.get("layout") and not picked.get("template"):    # a layout chosen for this video (e.g. gameplay) wins
         opts["look"] = {**opts["look"], "layout": picked["layout"]}
     opts["layout"] = opts["look"]["layout"]
@@ -499,7 +526,7 @@ def copy_clip(jid, cid, changes: dict):
     n = 2
     while any(c["id"] == f"{cid}-{n}" for c in job["clips"]):
         n += 1
-    new = {k: v for k, v in clip.items() if k not in ("posts", "file", "cover", "made_at")}
+    new = {k: v for k, v in clip.items() if k not in ("posts", "file", "cover", "made_at", "layers") and not k.startswith("studio")}
     new.update(id=f"{cid}-{n}", status="queued", error=None, asked=True)   # its version carries on: no second listen, no auto-post
     job["clips"].insert(job["clips"].index(clip) + 1, new)
     save(job)
@@ -542,8 +569,15 @@ def restyle():
 
 
 def request_render(jid, cid, changes: dict):
+    with _lock:
+        return _request_render(jid, cid, changes)
+
+
+def _request_render(jid, cid, changes: dict):
     job = _jobs[jid]
     clip = next(c for c in job["clips"] if c["id"] == cid)
+    if clip.get("studio_pending"):
+        raise ValueError("Wait for the current Studio work before making the clip again.")
     new = dict(clip)
     if "captions" in changes:
         new.update(clean_options({"captions": changes["captions"]}))
@@ -577,10 +611,18 @@ def request_render(jid, cid, changes: dict):
     if new.get("layout") not in render.LAYOUTS:
         new["layout"] = DEFAULTS["layout"]
     new.pop("draft", None)
+    if new.get("studio") and (new["start"], new["end"]) != (clip["start"], clip["end"]):
+        from . import clipstudio
+        new["studio"] = clipstudio.shift(new, new["start"] - clip["start"], new["end"] - new["start"])
+    clip.pop("studio_layer_error", None)
+    new.pop("studio_layer_error", None)
     clip.update(new, status="queued")
     clip.pop("draft", None)
     save(job)
-    _q.put(("clip", jid, cid))
+    if clip.get("hand"):
+        _q.put(("source-edit", jid, cid), user=job["user"])
+    else:
+        _q.put(("clip", jid, cid))
 
 
 def clean_hashtags(v) -> list:
@@ -760,7 +802,7 @@ def sources_of(creator_id, limit=8) -> list:
     return out[:limit]
 
 
-def render_one(job, clip, words):
+def render_one(job, clip, words, dimensions=None):
     _check_cancel(job)
     d = Path(job["dir"])
     clip["status"] = "rendering"
@@ -774,7 +816,7 @@ def render_one(job, clip, words):
             raise RuntimeError("The original video is no longer kept, so this clip can't be made again. Add the video again to get new clips from it.")
         if not clip.get("src"):
             clip["end"] = min(clip["end"], job["duration"])
-        if not clip.get("heard") and not clip.get("version") and not clip.get("listen_error") and can_listen():
+        if not clip.get("hand") and not clip.get("heard") and not clip.get("version") and not clip.get("listen_error") and can_listen():
             try:                         # the first time only: a clip someone has re-trimmed keeps their cut
                 usage.set_context(job.get("creator"), job.get("title") or "")
                 _listen(job, clip, src, off, words)
@@ -792,7 +834,7 @@ def render_one(job, clip, words):
                 clip["listen_error"] = safe.friendly(e, 200)
             except Exception as e:  # noqa: BLE001 - the clip is still made, with the local transcript
                 clip["listen_error"] = safe.friendly(e, 200)
-        if not clip.get("version") and not (job.get("options") or {}).get("hook_text") and render.split_hook(clip.get("hook") or "")[1]:
+        if not clip.get("hand") and not clip.get("version") and not (job.get("options") or {}).get("hook_text") and render.split_hook(clip.get("hook") or "")[1]:
             # emoji on about one clip in three of a video or recording; the clips with the best scores keep theirs
             others = [c for c in job["clips"] if c is not clip and c.get("status") != "dropped"]
             allowed = max(1, -(-(len(others) + 1) // 3))
@@ -805,6 +847,8 @@ def render_one(job, clip, words):
         span = [round(clip["start"], 2), round(clip["end"], 2), "en2"]      # "en2": captions made always-English
         if not caps:                           # a style without captions: no words, and no AI call for them
             raw = []
+        elif clip.get("hand"):
+            raw = words                        # manual clips use stored source captions without inference
         elif heard and heard["a"] - 0.5 <= clip["start"] and clip["end"] <= heard["b"] + 0.5:
             raw = [w for w in heard["words"] if clip["start"] - 0.3 <= w["s"] < clip["end"]]   # what the AI heard
             if heard.get("raw") and raw:       # heard while the captions were off: proofread now, once
@@ -851,7 +895,7 @@ def render_one(job, clip, words):
         spoken = ((heard or {}).get("lang") or job.get("lang") or "").split("-")[0]
         # Hindi or Urdu speech already comes out in Roman letters (Hinglish): nothing to do for Hinglish, and the
         # words are written again in their own script for Urdu or Hindi
-        if tl and raw and not (tl == "rom" and spoken in ("hi", "ur")) and (spoken != tl or tl in ("hi", "ur")):
+        if not clip.get("hand") and tl and raw and not (tl == "rom" and spoken in ("hi", "ur")) and (spoken != tl or tl in ("hi", "ur")):
             tkey = span + [tl]
             if clip.get("trans_for") == tkey and clip.get("trans_words"):
                 raw = clip["trans_words"]
@@ -879,15 +923,21 @@ def render_one(job, clip, words):
             box = clip["look"].get("cam_src") or _cam_box(job, who, src)          # drawn on the style, else found
             if box:
                 extras = {**(extras or {}), "cam": box}
+                clip["studio_cam"] = box
         need, got_h = int((job.get("options") or {}).get("quality") or 1080), int(job.get("height") or 0)
         clip["soft"] = bool(got_h and need > 1080 and got_h < need / 2)     # e.g. a 720p video with a zoomed-in cam
         _check_cancel(job)
-        out = render.render_clip(src, d / "clips", clip["id"], local, near, job["width"], job["height"], extras=extras)
+        if clip.get("studio") or clip.get("layers"):
+            out = _render_edited_clip(job, clip, src, local, near, extras, dimensions=dimensions)
+        else:
+            width, height = dimensions or (job["width"], job["height"])
+            out = render.render_clip(src, d / "clips", clip["id"], local, near, width, height, extras=extras)
         clip.update(out, status="done", version=clip.get("version", 0) + 1, error=None)
         post = {k: clip[k] for k in ("title", "description", "hashtags", "hook", "start", "end", "score")}
         (d / "clips" / f"{clip['id']}.json").write_text(json.dumps(post, indent=1), encoding="utf-8")
         if clip["version"] == 1:
             clip.setdefault("made_at", time.time())
+        if clip["version"] == 1 and not clip.get("hand"):
             creators.log(job["creator"], f"Clip ready (score {clip['score']}): {clip['title'] or clip['hook']}")
             save(job)
             for fn in on_clip_ready:
@@ -903,6 +953,38 @@ def render_one(job, clip, words):
         clip.update(status="error", error=safe.friendly(e, 400))
         creators.log(job["creator"], f"Clip failed: {safe.friendly(e, 200)}")
     save(job)
+
+
+def _render_edited_clip(job, clip, src, local, words, extras, dimensions=None):
+    """Make a replacement plain clip and replay saved Studio edits against it."""
+    import tempfile
+    from . import clipstudio, clipstudio_jobs
+
+    directory = Path(job["dir"]) / "clips"
+    with tempfile.TemporaryDirectory(prefix=".studio-remake-", dir=directory) as tmp:
+        work = Path(tmp)
+        width, height = dimensions or (job["width"], job["height"])
+        out = render.render_clip(src, work, clip["id"], local, words, width, height, extras=extras)
+        candidate = dict(clip, **out)
+        if not clipstudio_jobs._ready(job, candidate):
+            candidate.pop("layers", None)
+        if clipstudio.has_work(candidate):
+            if candidate["studio"].get("over") and not candidate.get("layers"):
+                candidate["layers"] = clipstudio_jobs.draw_layer(job, candidate)
+            if not (directory / out["cover"]).is_file():
+                (work / out["cover"]).replace(directory / out["cover"])
+            logo = clipstudio_jobs.campaign_logo(job) if candidate["studio"].get("images") else None
+            clipstudio.apply(job, candidate, plain=work / out["file"], logo=logo)
+        else:
+            for filename in out["file"], out["cover"]:
+                (work / filename).replace(directory / filename)
+            clipstudio.base(job, clip).unlink(missing_ok=True)
+        (work / f"{clip['id']}.ass").replace(directory / f"{clip['id']}.ass")
+    if candidate.get("layers"):
+        clip["layers"] = candidate["layers"]
+    else:
+        clip.pop("layers", None)
+    return out
 
 
 CLIP_MINUTES = float(config.env("PEAKCUT_CLIP_MINUTES", "15"))     # the longest one clip may take to make
@@ -967,14 +1049,58 @@ def tidies_sources() -> bool:
     return bool(getattr(config, "TIDY", False))
 
 
-def slim(job, audio=None) -> int:
+SOURCE_KEEP_HOURS = (0, 24, 72, 168, 720)
+_slimming = set()
+
+
+def keep_hours() -> int:
+    try:
+        value = int((config.DATA_DIR / "source-retention.txt").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return 0
+    return value if value in SOURCE_KEEP_HOURS else 0
+
+
+def set_keep_hours(hours) -> int:
+    if type(hours) is not int or hours not in SOURCE_KEEP_HOURS:
+        raise ValueError("Choose a supported source retention period.")
+    path = config.DATA_DIR / "source-retention.txt"
+    with _lock:
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(str(hours), encoding="utf-8")
+        _put_in_place(tmp, path)
+    return hours
+
+
+def retention_busy(job) -> bool:
+    return job["id"] in _slimming
+
+
+def slim_source(job) -> int:
+    from . import account
+    with _lock:
+        if account._busy(job) or job["status"] != "done" or job.get("kind") == "live":
+            raise account.Busy("Wait for this video and its clips to finish.")
+        if any(c.get("status") in ("queued", "rendering") for c in job["clips"]):
+            raise account.Busy("Wait for this video and its clips to finish.")
+        if not any(c.get("status") == "done" for c in job["clips"]):
+            raise ValueError("Make at least one clip before freeing the source video.")
+        _slimming.add(job["id"])
+    try:
+        return slim(job, force=True)
+    finally:
+        with _lock:
+            _slimming.discard(job["id"])
+
+
+def slim(job, audio=None, force=False) -> int:
     """Delete a finished video's source, keeping what each clip needs: its own stretch of the video with a few
     seconds either side, so it can still be re-trimmed and re-made. Returns the bytes freed.
 
     A clip's stretch is cut without re-encoding, which lands on a keyframe a little before the asked time; where
     it really starts is found by matching its sound against the whole video's, as for long videos. If any clip's
     stretch cannot be made, the whole video is left alone. Only with PEAKCUT_TIDY=1."""
-    if not tidies_sources() or job.get("kind") == "live":
+    if not (tidies_sources() or force) or job.get("kind") == "live":
         return 0
     if not job.get("clips") and time.time() - float(job.get("empty_since") or 0) < KEEP_EMPTY_DAYS * 86400:
         return 0                         # nothing was clipped: kept a while, in case they press "Clip anyway"
@@ -985,7 +1111,9 @@ def slim(job, audio=None) -> int:
         return 0
     d = Path(job["dir"])
     src = Path(job["source_path"]) if job.get("source_path") and Path(job["source_path"]).is_file() else files[0]
-    todo = [c for c in job.get("clips", []) if c.get("status") == "done" and not c.get("src")]
+    whole = {p.resolve() for p in files}
+    todo = [c for c in job.get("clips", []) if c.get("status") == "done"
+            and (not c.get("src") or not Path(c["src"]).is_file() or Path(c["src"]).resolve() in whole)]
     if todo:
         if audio is None:
             wav = d / "slim.wav"
@@ -1023,12 +1151,16 @@ def slim(job, audio=None) -> int:
     freed = 0
     for f in files:
         try:
-            freed += f.stat().st_size
+            size = f.stat().st_size
             f.unlink()
+            freed += size
         except OSError:
             pass
     for f in list(d.glob("*.part")) + list(d.glob("*.ytdl")):
         f.unlink(missing_ok=True)
+    if freed and not _source_files(job):
+        job.update(video_deleted=True, source_path="")
+        save(job)
     return freed
 
 
@@ -1069,16 +1201,18 @@ def housekeep() -> dict:
     and the stream pieces left behind by recordings that a restart interrupted. Clips are never touched."""
     from . import live
     out = {"videos": 0, "recordings": 0, "bytes": 0}
-    if not tidies_sources():             # off unless PEAKCUT_TIDY=1: nobody's files are touched
+    hours = keep_hours()
+    tidy = tidies_sources()
+    if not tidy and not hours:
         return out
     for job in all_jobs():
         try:
             if job.get("status") in ("queued", "running", "live") or job["id"] in live.SESSIONS or job.get("recover") \
                     or job.get("resume") or job.get("remake"):
                 continue
-            if any(c.get("status") in ("queued", "rendering") for c in job.get("clips", [])):
+            if job.get("source_storyboard_pending") or any(c.get("status") in ("queued", "rendering") or c.get("studio_pending") for c in job.get("clips", [])):
                 continue
-            if job.get("kind") == "live":
+            if tidy and job.get("kind") == "live":
                 got = 0
                 for f in (Path(job["dir"]) / "buffer").glob("*"):
                     try:
@@ -1093,12 +1227,11 @@ def housekeep() -> dict:
                 out["bytes"] += shrink_stretches(job)
             if job.get("kind") == "live":
                 continue
-            elif tidies_sources() and _source_files(job):
-                token = ctx._uid.set(job["user"])
-                try:
-                    got = slim(job)
-                finally:
-                    ctx._uid.reset(token)
+            completed_at = float(job.get("ended_at") or job.get("created") or 0)
+            expired = hours and completed_at and time.time() - completed_at >= hours * 3600
+            if (tidy or expired) and _source_files(job):
+                with ctx.as_user(job["user"]):
+                    got = slim_source(job)
                 if got:
                     out["videos"] += 1
                     out["bytes"] += got
@@ -1251,6 +1384,41 @@ def _recognize(job, pcm, on_progress=None, lang=None):
     return result.words
 
 
+def retained_url_video(job):
+    """Use a complete video already saved for this job instead of fetching it again."""
+    from . import source_edit
+    path = source_edit.whole_source(job)
+    if not path:
+        return None
+    try:
+        info = media.probe(path)
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+        return None
+    expected = float(job.get("duration") or 0)
+    length = float(info.get("duration") or 0)
+    if not info.get("width") or not info.get("height") or length <= 0 or length + max(2, expected * .02) < expected:
+        return None
+    return path, info
+
+
+def _url_audio(job, video, progress):
+    """Use the parallel video download if the separate audio request is refused."""
+    url = job["source"]["url"]
+    try:
+        return media.download_audio(url, Path(job["dir"]), progress), None
+    except Exception as error:
+        if video is None or not (isinstance(error, media.YouTubeBlocked) or media.note_refusal(url, error)):
+            raise
+        try:
+            video.result()
+        except Exception:
+            pass
+        kept = retained_url_video(job)
+        if kept:
+            return kept[0], kept
+        raise
+
+
 def _analysis_provider():
     # The checkpoint persists only a digest of these settings.
     return [ai.provider(), ai.models()[:1], ai.base_url()]
@@ -1316,8 +1484,15 @@ def _run_job(job):
         save(job)
     fetch = ThreadPoolExecutor(1)
     video = None
+    kept_video = None
+    temporary_audio = False
     if src["type"] == "url":
-        meta = media.info(src["url"])
+        kept_video = retained_url_video(job)
+        if kept_video:
+            meta = {"kind": "video", "is_live": False, "title": job.get("title") or src.get("name") or "Video",
+                    "uploader": job.get("uploader") or "", "duration": kept_video[1]["duration"]}
+        else:
+            meta = media.info(src["url"])
         if meta["kind"] != "video":
             raise RuntimeError("That link is a channel or playlist, not a single video. Paste the link of one video.")
         if ((o["range_end"] or meta["duration"]) - (o["range_start"] or 0)) > config.MAX_VIDEO_HOURS * 3600:
@@ -1333,7 +1508,7 @@ def _run_job(job):
         # long videos, and styles that zoom in (they need more than 1080p): only each clip's stretch is fetched,
         # at that quality, never the whole video
         pieces = span > LONG_VIDEO or meta["duration"] <= 0 or int(o["quality"]) > 1080
-        if not pieces:  # shorter video: fetch all of it in the background while the audio is worked on
+        if not pieces and not kept_video:  # fetch the full video while the audio is worked on
             video = fetch.submit(media.download, src["url"], d, int(o["quality"]))
         seen = [-1.0]
 
@@ -1342,7 +1517,13 @@ def _run_job(job):
                 seen[0] = p
                 _set(job, progress=0.03 + 0.1 * p)
 
-        audio_file = media.download_audio(src["url"], d, got)
+        if not kept_video:
+            audio_file, kept_video = _url_audio(job, video, got)
+            temporary_audio = kept_video is None
+        if kept_video:
+            audio_file, info = kept_video
+            pieces = False
+            _set(job, source_path=str(audio_file), width=info["width"], height=info["height"])
     else:
         pieces, audio_file = False, Path(src["path"])
         info = media.probe(audio_file)
@@ -1358,7 +1539,7 @@ def _run_job(job):
     if measured:
         metrics["audio_extraction_wall_seconds"] = round(time.perf_counter() - audio_began, 3)
     wav.unlink(missing_ok=True)
-    if src["type"] == "url":
+    if temporary_audio:
         audio_file.unlink(missing_ok=True)
     if not job["duration"]:
         job["duration"] = len(audio) / 16000
@@ -1371,6 +1552,8 @@ def _run_job(job):
 
     def whole_video():
         """Wait for the background download once; retry it, or give up and use pieces."""
+        if kept_video:
+            return kept_video[0]
         with vlock:
             if "path" not in vstate:
                 path = None
@@ -1662,13 +1845,26 @@ def _worker(quick_only=False):
             continue
         job = _jobs.get(a)
         if not job:
-            if kind == "job":
+            if kind in ("job", "clip-studio", "source-edit"):
                 _q.done(a)
             continue
         token = ctx._uid.set(job["user"])  # everything this job does runs as its owner
         try:
             if kind == "job":
                 _run_job(job)
+            elif kind == "source-edit":
+                from . import source_edit
+                if cid is None:
+                    source_edit.render_storyboard(job)
+                else:
+                    clip = next((c for c in job["clips"] if c["id"] == cid), None)
+                    if clip is not None:
+                        source_edit.render_manual(job, clip)
+            elif kind == "clip-studio":
+                from . import clipstudio_jobs
+                clip = next((c for c in job["clips"] if c["id"] == cid), None)
+                if clip is not None:
+                    clipstudio_jobs.run(job, clip)
             else:
                 clip = next(c for c in job["clips"] if c["id"] == cid)
                 try:
@@ -1688,20 +1884,20 @@ def _worker(quick_only=False):
                 render_one(job, clip, words)
         except Cancelled:
             for c in job["clips"]:
-                if c.get("status") in ("queued", "rendering"):
+                if c.get("status") in ("queued", "rendering") and not c.get("studio_pending"):
                     c.update(status="dropped", error=None)        # not made: gone, not shown as a failed clip
             _set(job, status="error", error=CANCELLED, stage="Cancelled", _final=True)
         except Exception as e:  # noqa: BLE001
             (Path(job["dir"]) / "error.log").write_text(traceback.format_exc(), encoding="utf-8")
             if kind == "job":
                 for c in job["clips"]:
-                    if c.get("status") in ("queued", "rendering"):
+                    if c.get("status") in ("queued", "rendering") and not c.get("studio_pending"):
                         c.update(status="error", error="The video stopped before this clip was made.")
                 _set(job, status="error", error=safe.friendly(e), stage="Stopped")
                 creators.log(job["creator"], f"Video failed: {safe.friendly(e)[:200]}")
         finally:
             ctx._uid.reset(token)
-            if kind == "job":
+            if kind in ("job", "clip-studio", "source-edit"):
                 _q.done(a)
 
 
@@ -1711,8 +1907,17 @@ def _pick_up_after_restart():
     for j in waiting:
         _q.put(("job", j["id"], None), user=j["user"])
     for j in all_jobs():
+        if j.get("source_storyboard_pending"):
+            _q.put(("source-edit", j["id"], None), user=j["user"])
+        for clip in j["clips"]:
+            if clip.get("studio_pending"):
+                _q.put(("clip-studio", j["id"], clip["id"]), user=j["user"])
+        hands = {clip["id"] for clip in j["clips"] if clip.get("hand")}
         for cid in j.pop("remake", []):
-            _q.put(("clip", j["id"], cid))
+            if cid in hands:
+                _q.put(("source-edit", j["id"], cid), user=j["user"])
+            else:
+                _q.put(("clip", j["id"], cid))
         if j.get("status") == "done":
             save(j)
 

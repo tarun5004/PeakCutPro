@@ -145,7 +145,7 @@ def build_candidates(words, duration, strategy, *, energy=(), activity=(), scene
         sorted(result, key=lambda row: (row["start"], row["end"])), 1)]
 
 
-def rank_candidates(candidates, judgments, strategy, *, max_clips=6, visual_ids=()):
+def rank_candidates(candidates, judgments, strategy, *, max_clips=6, visual_ids=(), unmatched_quote=None):
     """Ignore unavailable modalities and keep the original candidate timestamps."""
     if not 1 <= max_clips <= 20 or len(candidates) > MAX_CANDIDATES or len(judgments) > len(candidates):
         raise ValueError("Too many clips or candidate judgments.")
@@ -165,8 +165,16 @@ def rank_candidates(candidates, judgments, strategy, *, max_clips=6, visual_ids=
         quote, reason = judgment.get("quote"), judgment.get("reason")
         if not isinstance(reason, str) or not reason.strip() or not isinstance(quote, str):
             raise ValueError("Candidate judgment must include a reason and a quote.")
-        if row["text"] and (not quote.strip() or quote.strip() not in row["text"]):
-            raise ValueError("Candidate quote was not found in the transcript.")
+        if row["text"]:
+            words = quote.strip().split()
+            # Normalize spacing and case, and keep the original transcript's spelling in the result.
+            match = re.search(r"\s+".join(map(re.escape, words)), row["text"], re.IGNORECASE) if words else None
+            if not match:
+                if unmatched_quote is None:
+                    raise ValueError("Candidate quote was not found in the transcript.")
+                unmatched_quote(candidate_id)
+                continue
+            quote = match.group()
         if not row["text"] and (quote.strip() or candidate_id not in visual_ids):
             continue
         scores = judgment.get("scores")

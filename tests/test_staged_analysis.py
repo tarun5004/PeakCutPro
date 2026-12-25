@@ -3,10 +3,10 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from studio import analysis, content_profiles, media, metadata
+from studio import analysis, content_profiles, jobs, media, metadata
 
 
 class StagedAnalysisTests(unittest.TestCase):
@@ -40,6 +40,37 @@ class StagedAnalysisTests(unittest.TestCase):
         self.assertEqual(info["tokens"], 56)
         self.assertTrue(ask.call_args.kwargs["single_attempt"])
         self.assertEqual(ask.call_count, 1)
+
+    def test_unmatched_quote_does_not_drop_grounded_candidates(self):
+        strategy = content_profiles.resolve_profile("lecture")
+        shortlist = [
+            {"id": "c01", "start": 0, "end": 4, "text": "Gravity pulls objects down.", "observations": {}},
+            {"id": "c02", "start": 5, "end": 9, "text": "Air resistance slows them.", "observations": {}},
+        ]
+        answer = {"accept": True, "reason": "Complete explanation.", "title": "How gravity works",
+                  "scores": dict.fromkeys(strategy["weights"], 75)}
+        reply = [dict(answer, id="c01", quote="GRAVITY  pulls objects down."),
+                 dict(answer, id="c02", quote="This phrase was invented.")]
+        with patch("studio.candidates.build_candidates", return_value=shortlist), \
+                patch("studio.brain.ask_ai", return_value=(reply, "mock", 37)):
+            clips, info = analysis.find_clips([], [], 10, strategy)
+        self.assertEqual([(clip["start"], clip["end"]) for clip in clips], [(0, 4)])
+        self.assertEqual(clips[0]["analysis"]["quote"], "Gravity pulls objects down.")
+        self.assertIn("did not match", info["note"])
+
+    def test_audio_refusal_uses_existing_completed_video(self):
+        path = Path("source.mp4")
+        video = Mock()
+        saved = (path, {"width": 160, "height": 90, "duration": 10})
+        job = {"source": {"url": "https://www.youtube.com/watch?v=abcdefghijk"}, "dir": "."}
+        with patch.object(media, "download_audio", side_effect=media.YouTubeBlocked(media.YT_BLOCKED)), \
+                patch.object(jobs, "retained_url_video", return_value=saved) as retained:
+            audio, result = jobs._url_audio(job, video, None)
+            self.assertEqual((audio, result), (path, saved))
+            retained.assert_called_once_with(job)
+            video.result.assert_called_once()
+            with self.assertRaises(media.YouTubeBlocked):
+                jobs._url_audio(job, None, None)
 
     def test_cancelled_shortlist_does_not_contact_ai(self):
         def cancel():

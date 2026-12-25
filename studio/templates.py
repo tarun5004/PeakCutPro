@@ -20,7 +20,8 @@ FONTS = {"Poppins ExtraBold": "Poppins-ExtraBold.ttf", "Poppins Black": "Poppins
          "Permanent Marker": "PermanentMarker-Regular.ttf", "Righteous": "Righteous-Regular.ttf"}
 # how the word being said stands out: grows in its colour, sits in a box of that colour, the said words fill with it, or nothing
 ANIMS = {"pop": "Pop", "box": "Box", "fill": "Fill", "none": "Plain"}
-LAYOUTS = ("blur", "zoom", "crop", "left", "right", "fit", "split", "gameplay")
+HOOK_ENTRANCES = ("none", "fade", "pop", "zoom", "down", "up", "bounce", "words")
+LAYOUTS = ("blur", "zoom", "crop", "left", "right", "fit", "split", "gameplay", "podcast", "track")
 MAX_OWN = 30
 
 _CAP = {"show": True, "anim": "pop", "font": "Poppins ExtraBold", "color": "FFFFFF", "hi": "FFF000", "key": "FFFFFF", "outline": 7,
@@ -41,7 +42,8 @@ LEGACY = {"bounce": {},
 LEGACY_NAMES = {"bounce": "Bounce", "hype": "Hype", "clean": "Clean"}
 LAYOUT_NAMES = {"blur": "Full + blur", "zoom": "Zoomed in", "crop": "Fill the screen", "left": "Fill, keep the left side",
                 "right": "Fill, keep the right side", "fit": "Full frame on black", "split": "Split screen (two people)",
-                "gameplay": "Gameplay + facecam in the corner"}
+                "gameplay": "Gameplay + facecam in the corner", "podcast": "Podcast split (follows the camera)",
+                "track": "Follow the speaker"}
 
 BUILTIN = [
     {"id": "b-bounce", "name": "Bounce", "look": _look(LEGACY["bounce"])},
@@ -55,6 +57,11 @@ BUILTIN = [
     {"id": "b-minimal", "name": "Minimal", "look": _look({"anim": "none", "size": 80, "outline": 0, "shadow": True,
                                                           "upper": False, "per": 5, "y": 76}, hook={"show": False})},
     {"id": "b-full", "name": "Full screen", "look": _look(LEGACY["hype"], layout="crop")},
+    # The two adaptive layouts from upstream PeakCut 9ba57479 (MIT).
+    {"id": "b-podcast", "name": "Podcast split", "look": _look(LEGACY["bounce"], layout="podcast")},
+    {"id": "b-standup", "name": "Stand-up", "look": _look(LEGACY["bounce"], layout="track",
+                                                        hook={"bg": False, "color": "FFFFFF", "font": "Bebas Neue",
+                                                              "size": 148, "outline": 6, "upper": True, "in": "zoom"})},
     {"id": "b-cam", "name": "Cam on top", "look": _look(LEGACY["bounce"], layout="crop", cam={"x": 0, "y": 0, "w": 100, "h": 40})},
 ]
 DEFAULT_ID = "b-bounce"
@@ -106,6 +113,8 @@ def clean_look(raw) -> dict:
     hook["outline"] = _num(h.get("outline"), 0, 14, 0 if hook["bg"] else 6)     # a black edge round the letters
     hook["size"] = _num(h.get("size"), 60, 160, 96)                                # 96: the classic heading's size
     hook["upper"] = bool(h.get("upper"))
+    if h.get("in") in HOOK_ENTRANCES:
+        hook["in"] = h["in"]
     from . import facecam
     # drawn by hand on the video (shares of its frame): where the cam is in the stream (None: found by AI), and the
     # part of the video to show (None: all of it)

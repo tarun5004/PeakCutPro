@@ -71,3 +71,25 @@ New C:\pcstudio\.venv installation exit0/pipcheckclean: Pillow13/faster-whisper1
 - The repeated runner exited0 with 80 groups, using the isolated Python3.12 environment and the
   explicit temporary fixture reserve of 1.5GB. It started at ce7e251 and the narrow Studio options
   allowlist landed during the run. The updated allowlist was also verified by a separate 12-route pass.
+
+## Azure private Studio deployment
+
+- Deployed the Linux Studio image to Container Apps Consumption in the owner-approved shared environment. PeakCutPro uses its own app, database, storage and identity. The PRism app revision IDs and scale settings matched before and after deployment. Its job provisioning state remained Succeeded.
+- Verified the single-owner Entra policy. Anonymous dashboard and API requests returned 401, and the dedicated entry point redirected to Microsoft sign-in. The owner's signed-in browser flow still requires acceptance.
+- The live Studio API accepted an English upload, saved and reopened the project, generated 19 timed caption words and served a 720 × 1280 MP4 with audio and an SRT. A replacement replica loaded both persisted speech models and reopened the same project and MP4.
+- The separate Azure job consumed a test queue message and wrote its SRT, MP4 and checkpoint to private Blob Storage before exiting successfully. AI generation, channel publishing, longer uploads and Hindi/Hinglish caption quality remain open.
+
+## Azure on-demand compute
+
+- Revision `peakcutpro-studio--0000002` runs with zero minimum replicas and both HTTP and short-lived activity-queue scaling. A real export published a work signal, completed in the background and remained on persistent storage after scale-to-zero.
+- The idle job stopped PostgreSQL after the app reached zero replicas. A later HTTPS request activated the app and the database start succeeded after about 123 seconds from the Azure start operation. The revision returned to a healthy zero-replica state. This did not measure an authenticated browser load.
+- The full local run initially flagged three groups. The Studio projects endpoint was corrected to keep its existing local response shape. Studio integration, facecam and recorder-restart groups all passed focused reruns. The cloud database guard also passed checks for a running replica and a previous revision without the wake initializer.
+
+## Local-only workflow and theme
+
+- Compared PeakCutPro with upstream `9ba57479` and kept both Studio editors. Ported generated-clip editing, source ranges and storyboards, public YouTube preview frames, live instructions and marking, local podcast/tracking layouts, Rising Now, source retention, and native TikTok draft/direct options. Automatic style selection uses the local content category. Manual source clips are bounded to 3–180 seconds. Native provider publishing runs from the laptop.
+- Local runtime uses `C:\pcstudio\data` and the existing English model cache at `C:\peakcut\data\models`. The verified Windows launcher is `tools/start-local.ps1`. Eleven loopback routes responded, English reported ready, 42 audio assets were indexed, and YouTube Connect issued Google's authorization redirect with the registered local callback. Provider sign-in and paid-model output remain separate from these checks.
+- Focused checks covered FFmpeg project exports, source trimming and retention, live queue and recorder recovery, two adaptive layouts, public link previews using mock responses, and TikTok choice/transfer behavior using mocked provider responses. The dashboard tests also checked upload fallback retaining the original clipping settings.
+- The Azure rollout was superseded by the local-only request. The candidate image reached the dedicated registry without changing the deployed application image, and the existing application's ingress was disabled. After explicit confirmation, Azure accepted deletion of the dedicated 13-resource group and its absence was verified. PRism web and agent revision IDs matched their pre-cleanup values.
+
+- Local link debugging verified a complete 299-second video with audio had already been retained when its separate audio request failed. The pipeline now uses that saved file, and recoverable failed jobs offer a retry entry point. Gemini transcript quote mismatches now skip that judgment and preserve other grounded picks. Focused staged-analysis and candidate regressions passed with mock AI. No provider call was made to retry either real job.

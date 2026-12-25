@@ -17,10 +17,10 @@ from urllib.parse import urlencode
 
 import httpx
 
-from . import config, ctx
+from . import config, ctx, db
 
 _lock = threading.RLock()
-_states: dict = {}   # one-time values for the connect redirects: state -> (user id, when, platform)
+CONNECT_STATE_SECONDS = 15 * 60
 
 SECRET_KEYS = ("discord_webhook", "telegram_token")
 SETTING_DEFAULTS = {"discord_webhook": "", "telegram_token": "", "telegram_chat": "", "paused": False,
@@ -69,7 +69,7 @@ def _write(name, data):
 
 # ------------------------------------------------------------------ the server's apps with each platform
 # name -> (what the platform calls the id, what it calls the secret, .env names for both)
-APPS = {"google": ("Client ID", "Client secret", "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET"),
+APPS = {"google": ("Client ID", "Client secret", "PEAKCUT_YOUTUBE_CLIENT_ID", "PEAKCUT_YOUTUBE_CLIENT_SECRET"),
         "instagram": ("Instagram app ID", "Instagram app secret", "PEAKCUT_IG_APP_ID", "PEAKCUT_IG_APP_SECRET"),
         "tiktok": ("Client key", "Client secret", "PEAKCUT_TIKTOK_CLIENT_KEY", "PEAKCUT_TIKTOK_CLIENT_SECRET")}
 APP_FOR = {"youtube": "google", "instagram": "instagram", "tiktok": "tiktok"}
@@ -97,13 +97,34 @@ def _apps_saved() -> dict:
 
 def app_keys(name: str) -> tuple:
     """(id, secret) of the server's app with this platform: what the dashboard saved, or else .env."""
+    if name == "google":
+        return _youtube_keys()
     saved = _apps_saved().get(name) or {}
     if saved.get("id") and saved.get("secret"):
         return saved["id"], saved["secret"]
-    if name == "google":
-        return config.google_client()
+    return _app_env_keys(name)
+
+
+def _app_env_keys(name: str) -> tuple:
     _l1, _l2, id_env, secret_env = APPS[name]
     return (config.env(id_env) or "").strip(), (config.env(secret_env) or "").strip()
+
+
+def _youtube_keys(client_id: str = "", *, legacy: bool = False) -> tuple:
+    # The dashboard's existing apps.json key is "google". Older connections used it or the site sign-in client.
+    saved = _apps_saved().get("google") or {}
+    dashboard = (saved.get("id", ""), saved.get("secret", ""))
+    if all(dashboard) and (not client_id or dashboard[0] == client_id):
+        return dashboard
+    dedicated = _app_env_keys("google")
+    if not legacy and all(dedicated) and (not client_id or dedicated[0] == client_id):
+        return dedicated
+    google = config.google_client()
+    if all(google) and (not client_id or google[0] == client_id):
+        return google
+    if legacy and all(dedicated):
+        return dedicated
+    return "", ""
 
 
 def ig_config() -> str:
@@ -177,15 +198,24 @@ def save_app(platform: str, cid: str, secret: str, config_id=None, opened=None) 
 
 def _new_state(platform: str) -> str:
     state = secrets.token_urlsafe(16)
-    for k in [k for k, v in list(_states.items()) if time.time() - v[1] > 900]:
-        _states.pop(k, None)
-    _states[state] = (ctx.uid(), time.time(), platform)
+    now = db.now()
+    table = db.social_oauth_states
+    with db.engine.begin() as conn:
+        conn.execute(table.delete().where(table.c.expires_at <= now))
+        conn.execute(table.insert().values(token_hash=hashlib.sha256(state.encode()).hexdigest(),
+                                           user_id=ctx.uid(), platform=platform, expires_at=now + CONNECT_STATE_SECONDS))
     return state
 
 
 def _take_state(state: str, platform: str):
-    got = _states.pop(state or "", None)
-    if not got or got[0] != ctx.uid() or got[2] != platform or time.time() - got[1] > 900:
+    table = db.social_oauth_states
+    used = 0
+    if state:
+        with db.engine.begin() as conn:
+            used = conn.execute(table.delete().where(
+                table.c.token_hash == hashlib.sha256(state.encode()).hexdigest(), table.c.user_id == ctx.uid(),
+                table.c.platform == platform, table.c.expires_at > db.now())).rowcount
+    if used != 1:
         raise ValueError("This sign-in has expired. Press Connect again.")
 
 
@@ -193,9 +223,9 @@ def connect_url(platform: str) -> str:
     """Where the Connect button sends the browser: the platform's own sign-in page."""
     if platform not in APP_FOR:
         raise ValueError("Unknown platform.")
-    if not can_connect(platform):
+    cid, secret = app_keys(APP_FOR[platform])
+    if not (cid and secret):
         raise ValueError(f"Connecting {PLATFORM_NAMES[platform]} isn't set up on this server yet.")
-    cid, _ = app_keys(APP_FOR[platform])
     state, redirect = _new_state(platform), redirect_for(platform)
     if platform == "youtube":
         return "https://accounts.google.com/o/oauth2/v2/auth?" + urlencode({
@@ -211,7 +241,8 @@ def connect_url(platform: str) -> str:
         return "https://www.instagram.com/oauth/authorize?" + urlencode({
             "client_id": cid, "redirect_uri": redirect, "response_type": "code", "scope": IG_SCOPES, "state": state})
     return "https://www.tiktok.com/v2/auth/authorize/?" + urlencode({
-        "client_key": cid, "redirect_uri": redirect, "response_type": "code", "scope": TT_SCOPES, "state": state})
+        "client_key": cid, "redirect_uri": redirect, "response_type": "code",
+        "scope": TT_SCOPES + (",video.upload" if config.env("PEAKCUT_TIKTOK_DRAFTS") == "1" else ""), "state": state})
 
 
 def connect_finish(platform: str, code: str, state: str) -> dict:
@@ -310,7 +341,8 @@ def get(aid):
 
 def list_accounts() -> list:
     return [{"id": a["id"], "platform": a["platform"], "label": PLATFORM_NAMES[a["platform"]], "name": a["name"],
-             "added": a["added"], "detail": a.get("detail", "")} for a in _all()]
+             "added": a["added"], "detail": a.get("detail", ""),
+             **(_tiktok_capabilities(a) if a["platform"] == "tiktok" else {})} for a in _all()]
 
 
 def _put(acc):
@@ -330,6 +362,13 @@ def _check(r, what):
     return r
 
 
+def _token_response(r, what):
+    if r.status_code >= 400:
+        # Token endpoint errors can contain parts of the request, which include app credentials.
+        raise ValueError(f"{what} failed ({r.status_code}). Try connecting again.")
+    return r.json()
+
+
 # ------------------------------------------------------------------ YouTube
 def youtube_ready() -> bool:
     return can_connect("youtube")
@@ -337,9 +376,9 @@ def youtube_ready() -> bool:
 
 def _youtube_finish(code: str) -> dict:
     cid, secret = app_keys("google")
-    tok = _check(httpx.post("https://oauth2.googleapis.com/token", data={
+    tok = _token_response(httpx.post("https://oauth2.googleapis.com/token", data={
         "code": code, "client_id": cid, "client_secret": secret,
-        "redirect_uri": redirect_for("youtube"), "grant_type": "authorization_code"}, timeout=30), "Google sign-in").json()
+        "redirect_uri": redirect_for("youtube"), "grant_type": "authorization_code"}, timeout=30), "Google sign-in")
     if "refresh_token" not in tok:
         raise ValueError("Google did not return a long-lived sign-in. Remove PeakCut's access in your Google account and connect again.")
     ch = _check(httpx.get("https://www.googleapis.com/youtube/v3/channels", params={"part": "snippet", "mine": "true"},
@@ -348,7 +387,7 @@ def _youtube_finish(code: str) -> dict:
         raise ValueError("That Google account has no YouTube channel. Create one on YouTube, then connect again.")
     item = ch["items"][0]
     acc = {"id": f"yt_{item['id']}", "platform": "youtube", "name": item["snippet"]["title"], "added": time.time(),
-           "refresh_token": tok["refresh_token"], "access_token": tok["access_token"],
+           "oauth_client_id": cid, "refresh_token": tok["refresh_token"], "access_token": tok["access_token"],
            "expires": time.time() + tok.get("expires_in", 3600) - 60}
     _put(acc)
     return acc
@@ -357,12 +396,15 @@ def _youtube_finish(code: str) -> dict:
 def _yt_token(acc) -> str:
     if acc.get("expires", 0) > time.time():
         return acc["access_token"]
-    cid, secret = app_keys("google")
-    tok = _check(httpx.post("https://oauth2.googleapis.com/token", data={
+    client_id = acc.get("oauth_client_id") or ""
+    cid, secret = _youtube_keys(client_id, legacy=not client_id)
+    if not cid:
+        raise ValueError("Reconnect this YouTube channel. Its original sign-in app is no longer configured.")
+    tok = _token_response(httpx.post("https://oauth2.googleapis.com/token", data={
         "client_id": cid, "client_secret": secret,
         "refresh_token": acc["refresh_token"], "grant_type": "refresh_token"}, timeout=30),
-        "Refreshing the YouTube sign-in").json()
-    acc.update(access_token=tok["access_token"], expires=time.time() + tok.get("expires_in", 3600) - 60)
+        "Refreshing the YouTube sign-in")
+    acc.update(oauth_client_id=cid, access_token=tok["access_token"], expires=time.time() + tok.get("expires_in", 3600) - 60)
     _put(acc)
     return acc["access_token"]
 
@@ -423,9 +465,9 @@ def _instagram_finish_fb(code: str) -> dict:
     """Facebook login: the code becomes the person's access token (swapped for a 60-day one and renewed weekly), which
     names the Instagram accounts they shared; every one of them is connected, and the first is returned."""
     cid, secret = app_keys("instagram")
-    tok = _check(httpx.get(f"{FB}/oauth/access_token", params={
+    tok = _token_response(httpx.get(f"{FB}/oauth/access_token", params={
         "client_id": cid, "client_secret": secret, "redirect_uri": redirect_for("instagram"), "code": code}, timeout=30),
-        "Instagram sign-in").json()
+        "Instagram sign-in")
     try:        # a person's token is swapped for a 60-day one; a business (system user) token never expires and stays as it is
         token = _fb_long(tok["access_token"], cid, secret)
     except Exception:  # noqa: BLE001
@@ -520,7 +562,7 @@ def _ig_probe(token: str):
         try:
             r = httpx.get(f"{IG}/me", params={"fields": "user_id"}, headers={"Authorization": f"Bearer {token}"}, timeout=20)
             notes.append(f"instagram_api:{r.status_code}")
-            if r.status_code < 400 and r.json().get("user_id"):
+            if r.status_code < 400 and _instagram_result(r.json()).get("user_id"):
                 return ["ig"], notes
         except Exception:  # noqa: BLE001
             notes.append("instagram_api:x")
@@ -587,22 +629,38 @@ def _instagram_finish(code: str) -> dict:
     if ig_config():
         return _instagram_finish_fb(code)
     cid, secret = app_keys("instagram")
-    short = _check(httpx.post("https://api.instagram.com/oauth/access_token", data={
-        "client_id": cid, "client_secret": secret, "grant_type": "authorization_code",
-        "redirect_uri": redirect_for("instagram"), "code": code}, timeout=30), "Instagram sign-in").json()
-    if isinstance(short.get("data"), list) and short["data"]:
-        short = short["data"][0]
-    if "instagram_business_content_publish" not in str(short.get("permissions", "instagram_business_content_publish")):
+    form = {"client_id": cid, "client_secret": secret, "grant_type": "authorization_code",
+            "redirect_uri": redirect_for("instagram"), "code": code}
+    response = httpx.post("https://api.instagram.com/oauth/access_token",
+                          files={name: (None, value) for name, value in form.items()}, timeout=30)
+    short = _instagram_result(_token_response(response, "Instagram sign-in"))
+    permissions = short.get("permissions")
+    if isinstance(permissions, str):
+        permissions = re.split(r"[\s,]+", permissions.strip())
+    if permissions is not None and (not isinstance(permissions, list) or not all(s in permissions for s in IG_SCOPES.split(","))):
         raise ValueError("PeakCut needs permission to publish. Connect again and leave every box ticked.")
-    long = _check(httpx.get(f"{IG}/access_token", params={"grant_type": "ig_exchange_token", "client_secret": secret,
-                                                         "access_token": short["access_token"]}, timeout=30),
-                  "Keeping the Instagram sign-in").json()
+    long = _token_response(httpx.get(f"{IG}/access_token", params={"grant_type": "ig_exchange_token", "client_secret": secret,
+                                                                 "access_token": short["access_token"]}, timeout=30),
+                           "Keeping the Instagram sign-in")
     return _instagram_save(long["access_token"])
 
 
+def _instagram_result(value) -> dict:
+    # The Instagram API can wrap the result in a list. The code and profile are for one account.
+    if isinstance(value, dict) and "data" in value:
+        rows = value["data"]
+        value = rows[0] if isinstance(rows, list) and len(rows) == 1 else None
+    if not isinstance(value, dict):
+        raise ValueError("Instagram did not return a single account. Try connecting again.")
+    return value
+
+
 def _instagram_save(token: str) -> dict:
-    me = _check(httpx.get(f"{IG}/me", params={"fields": "user_id,username,account_type"},
-                          headers={"Authorization": f"Bearer {token}"}, timeout=30), "Reading the Instagram account").json()
+    response = httpx.get(f"{IG}/me", params={"fields": "user_id,username,account_type"},
+                         headers={"Authorization": f"Bearer {token}"}, timeout=30)
+    me = _instagram_result(_check(response, "Reading the Instagram account").json())
+    if not me.get("user_id") or not me.get("username"):
+        raise ValueError("Instagram did not return a professional account. Connect with a Business or Creator account.")
     kind = str(me.get("account_type") or "")
     acc = {"id": f"ig_{me['user_id']}", "platform": "instagram", "name": "@" + me["username"], "added": time.time(),
            "user_id": str(me["user_id"]), "token": token, "token_time": time.time(),
@@ -714,14 +772,19 @@ def _tt_tokens(form: dict) -> dict:
 
 def _tiktok_finish(code: str) -> dict:
     tok = _tt_tokens({"code": code, "grant_type": "authorization_code", "redirect_uri": redirect_for("tiktok")})
-    if "video.publish" not in str(tok.get("scope", "")):
-        raise ValueError("PeakCut needs permission to post videos. Connect again and allow posting.")
     acc = {"id": f"tt_{tok['open_id']}", "platform": "tiktok", "name": "TikTok account", "added": time.time(),
            "open_id": tok["open_id"], "access_token": tok["access_token"], "refresh_token": tok["refresh_token"],
-           "expires": time.time() + int(tok.get("expires_in", 7200)) - 120}
+           "expires": time.time() + int(tok.get("expires_in", 7200)) - 120, "scopes": tok.get("scope") or ""}
+    if not (tiktok_has_scope(acc, "video.publish") or tiktok_has_scope(acc, "video.upload")):
+        raise ValueError("PeakCut needs permission to post videos or send drafts. Connect again and allow one of these.")
     try:
-        info = _tiktok_creator(acc)
-        acc["name"] = "@" + info["creator_username"] if info.get("creator_username") else info.get("creator_nickname") or acc["name"]
+        if tiktok_has_scope(acc, "video.publish"):
+            info = _tiktok_creator(acc)
+            acc["name"] = "@" + info["creator_username"] if info.get("creator_username") else info.get("creator_nickname") or acc["name"]
+        else:
+            profile = _tt(httpx.get(f"{TT}/user/info/", params={"fields": "display_name"},
+                                    headers={"Authorization": f"Bearer {acc['access_token']}"}, timeout=30), "Reading the TikTok account")
+            acc["name"] = (profile.get("data", {}).get("user") or {}).get("display_name") or acc["name"]
     except Exception:  # noqa: BLE001 - the name is only for showing
         pass
     _put(acc)
@@ -735,6 +798,8 @@ def _tt_token(acc) -> str:
     # every refresh hands out a new refresh token and retires the old one: keep the new one straight away
     acc.update(access_token=tok["access_token"], refresh_token=tok.get("refresh_token", acc["refresh_token"]),
                expires=time.time() + int(tok.get("expires_in", 7200)) - 120)
+    if isinstance(tok.get("scope"), str) and tok["scope"]:
+        acc["scopes"] = tok["scope"]
     _put(acc)
     return acc["access_token"]
 
@@ -752,6 +817,58 @@ def _tiktok_creator(acc) -> dict:
 # PeakCut's visibility setting -> what TikTok calls it, best first
 TT_PRIVACY = {"public": ["PUBLIC_TO_EVERYONE", "FOLLOWER_OF_CREATOR", "MUTUAL_FOLLOW_FRIENDS"],
               "unlisted": ["MUTUAL_FOLLOW_FRIENDS", "FOLLOWER_OF_CREATOR"], "private": ["SELF_ONLY"]}
+TT_LEVELS = ("PUBLIC_TO_EVERYONE", "FOLLOWER_OF_CREATOR", "MUTUAL_FOLLOW_FRIENDS", "SELF_ONLY")
+
+
+def tiktok_has_scope(acc, scope: str) -> bool:
+    # Saved accounts created before drafts always authorized direct posting.
+    if "scopes" not in acc:
+        return scope == "video.publish"
+    return scope in re.split(r"[,\s]+", str(acc["scopes"] or ""))
+
+
+def _tiktok_capabilities(acc) -> dict:
+    return {"supports_drafts": tiktok_has_scope(acc, "video.upload"), "supports_direct": tiktok_has_scope(acc, "video.publish")}
+
+
+def tiktok_info(aid) -> dict:
+    acc = get(aid)
+    if not acc or acc["platform"] != "tiktok":
+        raise ValueError("That TikTok account isn't connected.")
+    info = _tiktok_creator(acc) if tiktok_has_scope(acc, "video.publish") else {}
+    return {"nickname": info.get("creator_nickname") or acc["name"], "username": info.get("creator_username") or "",
+            "privacy": [level for level in (info.get("privacy_level_options") or []) if level in TT_LEVELS],
+            "comment_off": bool(info.get("comment_disabled")), "duet_off": bool(info.get("duet_disabled")),
+            "stitch_off": bool(info.get("stitch_disabled")), "max_seconds": int(info.get("max_video_post_duration_sec") or 0),
+            **_tiktok_capabilities(acc)}
+
+
+def tiktok_choices(raw):
+    if raw is None:
+        return None
+    if not isinstance(raw, dict) or raw.get("mode") not in ("draft", "direct"):
+        raise ValueError("Choose whether to send a TikTok draft or post directly.")
+    if raw["mode"] == "draft":
+        return {"mode": "draft"}
+    if raw.get("consent") is not True:
+        raise ValueError("Confirm that you want to post this video directly to TikTok.")
+    if raw.get("privacy") not in TT_LEVELS:
+        raise ValueError("Choose who can see the TikTok post.")
+    title = raw.get("title", "")
+    if not isinstance(title, str):
+        raise ValueError("Write a text caption for the TikTok post.")
+    title = title.strip()
+    if len(title.encode("utf-16-le", errors="replace")) > 4400:
+        raise ValueError("Keep the TikTok caption within 2,200 characters.")
+    choices = {"mode": "direct", "consent": True, "privacy": raw["privacy"], "title": title,
+               **{key: raw.get(key) is True for key in ("comment", "duet", "stitch", "disclose", "own_brand", "branded")}}
+    if not choices["disclose"]:
+        choices["own_brand"] = choices["branded"] = False
+    elif not (choices["own_brand"] or choices["branded"]):
+        raise ValueError("Say if the video promotes your brand, a third party, or both.")
+    if choices["branded"] and choices["privacy"] not in ("PUBLIC_TO_EVERYONE", "MUTUAL_FOLLOW_FRIENDS"):
+        raise ValueError("Choose Everyone or Friends for TikTok branded content.")
+    return choices
 
 
 def _tt_chunks(size: int) -> tuple:
@@ -761,18 +878,88 @@ def _tt_chunks(size: int) -> tuple:
     return 10_000_000, size // 10_000_000
 
 
+def _tt_source(path: Path) -> dict:
+    size = path.stat().st_size
+    if size <= 0:
+        raise ValueError("The video file is empty.")
+    chunk, count = _tt_chunks(size)
+    return {"source": "FILE_UPLOAD", "video_size": size, "chunk_size": chunk, "total_chunk_count": count}
+
+
+def _tt_send(upload_url: str, path: Path, source: dict):
+    size, chunk, count = source["video_size"], source["chunk_size"], source["total_chunk_count"]
+    with path.open("rb") as f:
+        for n in range(count):
+            first = n * chunk
+            last = size - 1 if n == count - 1 else first + chunk - 1
+            part = f.read(last - first + 1)
+            if len(part) != last - first + 1:
+                raise RuntimeError("The TikTok video file changed during upload.")
+            response = httpx.put(upload_url, content=part, timeout=900, headers={
+                "Content-Type": "video/mp4", "Content-Length": str(len(part)), "Content-Range": f"bytes {first}-{last}/{size}"})
+            if response.status_code not in (200, 201, 206):
+                raise RuntimeError(f"Uploading to TikTok failed ({response.status_code}).")
+
+
+def tiktok_status(acc, publish_id: str) -> dict:
+    return _tt_post(acc, "/post/publish/status/fetch/", {"publish_id": publish_id}, "Checking the TikTok post")
+
+
+def tiktok_result(status: dict, username: str, publish_id: str) -> tuple:
+    ids = status.get("publicaly_available_post_id") or status.get("publicly_available_post_id") or []
+    video_id = str(ids[0]) if ids else ""
+    url = (f"https://www.tiktok.com/@{username}/video/{video_id}"
+           if re.fullmatch(r"[A-Za-z0-9._]+", username) and video_id.isdigit() else "")
+    return video_id or publish_id, url
+
+
+def tiktok_submit(acc, path: Path, choices: dict, on_init):
+    """Start one explicit TikTok upload. Save its provider ID before sending the file."""
+    draft = choices["mode"] == "draft"
+    if draft and not tiktok_has_scope(acc, "video.upload"):
+        raise ValueError("Reconnect this TikTok account and allow video uploads to send drafts.")
+    if not draft and not tiktok_has_scope(acc, "video.publish"):
+        raise ValueError("Reconnect this TikTok account and allow direct posting.")
+    source = _tt_source(path)
+    body = {"source_info": source}
+    info = {}
+    endpoint = "/post/publish/inbox/video/init/" if draft else "/post/publish/video/init/"
+    if not draft:
+        info = _tiktok_creator(acc)
+        privacy = choices["privacy"]
+        if privacy not in (info.get("privacy_level_options") or []):
+            raise ValueError("TikTok no longer offers that privacy choice. Choose again before posting.")
+        most = int(info.get("max_video_post_duration_sec") or 0)
+        if most:
+            from . import media
+            if media.probe(path)["duration"] > most:
+                raise ValueError(f"This TikTok account can post videos up to {most} seconds. Make the clip shorter.")
+        body["post_info"] = {"title": choices["title"], "privacy_level": privacy,
+                             "disable_comment": not choices["comment"] or bool(info.get("comment_disabled")),
+                             "disable_duet": not choices["duet"] or bool(info.get("duet_disabled")),
+                             "disable_stitch": not choices["stitch"] or bool(info.get("stitch_disabled")),
+                             "brand_organic_toggle": choices["own_brand"], "brand_content_toggle": choices["branded"]}
+    try:
+        upload = _tt_post(acc, endpoint, body, "Starting the TikTok upload")
+    except RuntimeError as error:
+        if not draft and "unaudited" in str(getattr(error, "code", "")):
+            raise ValueError("This TikTok app can post as Only you until TikTok reviews it. Choose Only you or send a draft.") from None
+        raise
+    on_init(upload["publish_id"], info.get("creator_username") or "")
+    _tt_send(upload["upload_url"], path, source)
+
+
 def tiktok_upload(acc, path: Path, caption: str, privacy: str = "public"):
     info = _tiktok_creator(acc)
     options = info.get("privacy_level_options") or ["SELF_ONLY"]
     level = next((p for p in TT_PRIVACY.get(privacy, ["SELF_ONLY"]) if p in options), "SELF_ONLY" if "SELF_ONLY" in options else options[0])
-    size = path.stat().st_size
-    chunk, count = _tt_chunks(size)
+    source = _tt_source(path)
 
     def init(lv):
         return _tt_post(acc, "/post/publish/video/init/", {
             "post_info": {"title": caption[:2200], "privacy_level": lv, "disable_duet": False, "disable_comment": False,
                           "disable_stitch": False, "video_cover_timestamp_ms": 1000},
-            "source_info": {"source": "FILE_UPLOAD", "video_size": size, "chunk_size": chunk, "total_chunk_count": count}},
+            "source_info": source},
             "Starting the TikTok post")
     note = ""
     try:
@@ -783,17 +970,9 @@ def tiktok_upload(acc, path: Path, caption: str, privacy: str = "public"):
             raise
         level, note = "SELF_ONLY", "Posted as private: this server's TikTok app hasn't passed TikTok's review yet."
         box = init(level)
-    with path.open("rb") as f:
-        for n in range(count):
-            first = n * chunk
-            last = size - 1 if n == count - 1 else first + chunk - 1
-            part = f.read(last - first + 1)
-            r = httpx.put(box["upload_url"], content=part, timeout=900, headers={
-                "Content-Type": "video/mp4", "Content-Length": str(len(part)), "Content-Range": f"bytes {first}-{last}/{size}"})
-            if r.status_code not in (200, 201, 206):
-                raise RuntimeError(f"Uploading to TikTok failed ({r.status_code}): {r.text[:200]}")
+    _tt_send(box["upload_url"], path, source)
     for _ in range(120):
-        st = _tt_post(acc, "/post/publish/status/fetch/", {"publish_id": box["publish_id"]}, "Checking the TikTok post")
+        st = tiktok_status(acc, box["publish_id"])
         if st.get("status") == "PUBLISH_COMPLETE":
             break
         if st.get("status") == "FAILED":
@@ -801,10 +980,7 @@ def tiktok_upload(acc, path: Path, caption: str, privacy: str = "public"):
         time.sleep(5)
     else:
         raise RuntimeError("TikTok took too long to publish the video.")
-    ids = st.get("publicaly_available_post_id") or st.get("publicly_available_post_id") or []
-    user = info.get("creator_username") or ""
-    url = f"https://www.tiktok.com/@{user}/video/{ids[0]}" if ids and user else ""
     if note:
         acc["detail"] = "Posts are private until this server's TikTok app is reviewed"
         _put(acc)
-    return str(ids[0]) if ids else box["publish_id"], url
+    return tiktok_result(st, info.get("creator_username") or "", box["publish_id"])

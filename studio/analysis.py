@@ -118,7 +118,9 @@ def find_clips(words, db, duration, strategy, *, min_len=None, max_len=None, max
     cancel()
     if not isinstance(out, list) or len(out) != len(payload):
         raise ValueError("The AI did not return one decision for each candidate.")
-    ranked = candidates.rank_candidates(payload, out, strategy, max_clips=max_clips, visual_ids=visual_ids)
+    unmatched = []
+    ranked = candidates.rank_candidates(payload, out, strategy, max_clips=max_clips, visual_ids=visual_ids,
+                                        unmatched_quote=unmatched.append)
     judgments = {row["id"]: row for row in out}
     clips = []
     for row in ranked:
@@ -128,4 +130,6 @@ def find_clips(words, db, duration, strategy, *, min_len=None, max_len=None, max
             "version": VERSION,
         }
         clips.append(scored)
+    if unmatched:
+        info["note"] = "Skipped AI picks whose supporting quote did not match the transcript."
     return clips, {**info, "frames": len(images), "requests": 1, "tokens": tokens, "model": model}

@@ -20,6 +20,7 @@ def _mine() -> list:
     u = ctx.uid()
     return [p for p in _posts if p.get("user") == u]
 OPEN = ("scheduled", "posting")
+DELIVERED = ("posted", "draft")
 
 
 def _save():
@@ -43,22 +44,26 @@ def _day(t):
     return time.strftime("%Y-%m-%d", time.localtime(t))
 
 
+def _at(p):
+    return p.get("posted_at") or p.get("sent_at") or p["due_at"]
+
+
 def _mirror(p):
     """Copy the post's state onto its clip so the clip card can show it."""
     job = jobs.get(p["job"])
     clip = next((c for c in job["clips"] if c["id"] == p["clip"]), None) if job else None
     if clip is not None:
-        clip.setdefault("posts", {})[p["id"]] = {k: p.get(k) for k in ("account", "account_name", "platform", "status", "url", "due_at", "error", "processing")}
+        clip.setdefault("posts", {})[p["id"]] = {k: p.get(k) for k in ("account", "account_name", "platform", "status", "url", "due_at", "error", "processing", "draft")}
         jobs.save(job)
 
 
 def _next_slot(account_id, gap_min, cap):
     """Earliest time that respects the gap between posts and the daily cap for this account."""
-    mine = [p for p in _mine() if p["account"] == account_id and p["status"] in OPEN + ("posted",)]
+    mine = [p for p in _mine() if p["account"] == account_id and p["status"] in OPEN + DELIVERED]
     # no gap: as soon as it's made, whatever else is queued; with a gap: that long after the account's last post
-    t = time.time() if not gap_min else max(time.time(), max((p.get("posted_at") or p["due_at"] for p in mine), default=0) + gap_min * 60)
+    t = time.time() if not gap_min else max(time.time(), max((_at(p) for p in mine), default=0) + gap_min * 60)
     for _ in range(30):
-        if sum(1 for p in mine if _day(p.get("posted_at") or p["due_at"]) == _day(t)) < cap:
+        if sum(1 for p in mine if _day(_at(p)) == _day(t)) < cap:
             break
         lt = time.localtime(t + 86400)
         t = time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, 9, 0, 0, 0, 0, -1))  # 9:00 next day
@@ -81,33 +86,41 @@ def _when(at) -> float:
     return max(t, time.time())
 
 
-def enqueue(job, clip, account_ids, now=False, at=None, day=None, gap_min=None, cap=None) -> list:
+def enqueue(job, clip, account_ids, now=False, at=None, day=None, gap_min=None, cap=None, tiktok=None) -> list:
     c = creators.get(job["creator"]) or creators.DEFAULTS
     gap_min = c["post_gap_min"] if gap_min is None else gap_min    # a campaign's auto-post brings its own spacing
     cap = c["daily_cap"] if cap is None else cap
     at = None if now or at is None else _when(at)
+    choices = accounts.tiktok_choices(tiktok)
+    selected = [a for aid in dict.fromkeys(account_ids) if (a := accounts.get(aid))]
+    if choices:
+        tt_accounts = [a for a in selected if a["platform"] == "tiktok"]
+        if not tt_accounts:
+            raise ValueError("Choose a connected TikTok account.")
+        draft = choices["mode"] == "draft"
+        if not draft and len(tt_accounts) != 1:
+            raise ValueError("Choose one TikTok account for a direct post.")
+        scope = "video.upload" if draft else "video.publish"
+        if any(not accounts.tiktok_has_scope(a, scope) for a in tt_accounts):
+            raise ValueError("Reconnect the TikTok account and allow the permission for the selected action.")
     made = []
     with _lock:
         if day is not None and at is not None:  # added from a day on the calendar: that day's limit counts
             d0 = float(day)   # the limit is per platform: three a day means three on YouTube, three on Instagram, three on TikTok
             dcap = int(accounts.settings().get("day_limit", 3))
             want = {}
-            for aid in account_ids:
-                a = accounts.get(aid)
-                if a:
-                    want[a["platform"]] = want.get(a["platform"], 0) + 1
+            for a in selected:
+                want[a["platform"]] = want.get(a["platform"], 0) + 1
             for plat, n in want.items():
-                used = sum(1 for p in _mine() if p["status"] in OPEN + ("posted",) and p.get("platform") == plat
-                           and d0 <= (p.get("posted_at") or p["due_at"]) < d0 + 86400)
+                used = sum(1 for p in _mine() if p["status"] in OPEN + DELIVERED and p.get("platform") == plat
+                           and d0 <= _at(p) < d0 + 86400)
                 if used + n > dcap:
                     name = {"youtube": "YouTube", "instagram": "Instagram", "tiktok": "TikTok"}.get(plat, plat)
                     raise ValueError(f"{name} already has {used} of {dcap} posts on this day. Pick another day for {name}.")
-        for aid in account_ids:
-            acc = accounts.get(aid)
-            if not acc:
-                continue
+        for acc in selected:
+            aid = acc["id"]
             if any(p["job"] == job["id"] and p["clip"] == clip["id"] and p["account"] == aid
-                   and p["status"] in OPEN + ("posted",) for p in _mine()):
+                   and (p["status"] in OPEN + DELIVERED or (p.get("tt") and p.get("remote_id"))) for p in _mine()):
                 continue  # never post the same clip to the same account twice
             due = time.time() if now else at if at is not None else _next_slot(aid, gap_min, cap)
             p = {"id": secrets.token_hex(8), "user": ctx.uid(), "job": job["id"], "clip": clip["id"], "creator": job["creator"],
@@ -115,6 +128,8 @@ def enqueue(job, clip, account_ids, now=False, at=None, day=None, gap_min=None, 
                  "due_at": due, "created": time.time(), "title": clip.get("title") or clip.get("hook") or "Clip",
                  "score": clip.get("score", 0), "tries": 0, "url": "", "remote_id": "", "error": None, "views": None,
                  "now": bool(now)}     # "Post now" was pressed: it goes out even while posting is paused
+            if choices and acc["platform"] == "tiktok":
+                p.update(tt=choices, draft=choices["mode"] == "draft", tt_clip_version=clip.get("version", 0))
             _posts.append(p)
             made.append(p)
         _save()
@@ -164,6 +179,16 @@ def _pacific_midnight() -> float:
     return (now.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)).timestamp()
 
 
+def _remember_tiktok(p, publish_id, username):
+    with _lock:
+        if p["status"] == "deleted":
+            raise ValueError("That PeakCut account was deleted.")
+        p.update(status="posting", processing=True, remote_id=publish_id, tt_username=username,
+                 uploaded_at=time.time(), error=None)
+        _save()
+    _mirror(p)
+
+
 def _post(p):
     if p.get("platform") == "youtube" and time.time() < _yt_pause[0]:
         p.update(due_at=_yt_pause[0] + 60)
@@ -172,7 +197,12 @@ def _post(p):
     job = jobs.get(p["job"])
     clip = next((c for c in job["clips"] if c["id"] == p["clip"]), None) if job else None
     acc = accounts.get(p["account"])
+    tt = (p.get("tt") or None) if p.get("platform") == "tiktok" else None
     try:
+        if tt and acc and p.get("remote_id"):
+            # A retry after an uncertain transfer can only check the existing upload.
+            _remember_tiktok(p, p["remote_id"], p.get("tt_username", ""))
+            return
         if clip and clip.get("status") in ("queued", "rendering"):
             # the clip is being made again with new changes: post the new version once it's ready
             p.update(status="scheduled", due_at=time.time() + 30)
@@ -190,6 +220,11 @@ def _post(p):
         elif acc["platform"] == "instagram":
             rid, url = accounts.instagram_upload(acc, path, f"{title}\n\n{cap}", job["id"])
         elif acc["platform"] == "tiktok":
+            if tt:
+                if clip.get("version", 0) != p.get("tt_clip_version", 0):
+                    raise ValueError("The clip changed after you scheduled it. Review the new clip and queue it again.")
+                accounts.tiktok_submit(acc, path, tt, lambda pid, user: _remember_tiktok(p, pid, user))
+                return
             rid, url = accounts.tiktok_upload(acc, path, f"{title}\n\n{cap}", creator["privacy"])
         else:
             raise RuntimeError("That kind of account is no longer supported.")
@@ -201,6 +236,15 @@ def _post(p):
             p.update(status="posted", posted_at=time.time(), remote_id=rid, url=url, error=None)
             creators.log(p["creator"], f"Posted to {acc['name']}: {title}")
     except Exception as e:  # noqa: BLE001
+        if tt:
+            if p.get("remote_id"):
+                # File transfer may have succeeded before the connection dropped. Poll the saved upload ID.
+                return
+            if p["status"] != "deleted":
+                p.update(status="failed", processing=False, error=str(e)[-300:])
+                _save()
+                _mirror(p)
+            return
         if "quotaExceeded" in str(e) or "dailyLimitExceeded" in str(e):
             # the app's own daily allowance from Google (every channel together) is used up: every YouTube post waits
             # until it resets (midnight Pacific time), then goes out in order. Nothing fails.
@@ -261,6 +305,7 @@ def _run():
 
 
 PROCESSING_MAX = 3 * 3600      # YouTube is still busy after this long: counted as posted (the video is there)
+TT_PROCESSING_MAX = 2 * 3600
 REASONS = {"duplicate": "YouTube found it's the same as a video already on the channel.",
            "length": "YouTube says the video is too long.", "copyright": "YouTube rejected it for copyright.",
            "uploadAborted": "The upload stopped before it finished.", "tooSmall": "YouTube says the file is too small.",
@@ -268,8 +313,7 @@ REASONS = {"duplicate": "YouTube found it's the same as a video already on the c
 
 
 def _processing():
-    """Every 20 seconds: YouTube uploads still being processed by YouTube become posted once it's done, or failed
-    (with YouTube's reason) if it turned them down."""
+    """Check the final state of uploads the platform is still processing."""
     while True:
         time.sleep(20)
         check_processing()
@@ -312,8 +356,15 @@ def check_processing():
             check_gone()
         except Exception:  # noqa: BLE001
             pass
-    """YouTube uploads still being processed: posted once YouTube is done, failed if it turned them down."""
     waiting = [p for p in list(_posts) if p["status"] == "posting" and p.get("processing") and p.get("user")]
+    for p in waiting:
+        if p.get("platform") == "tiktok" and p.get("tt"):
+            try:
+                with ctx.as_user(p["user"]):
+                    _check_tiktok(p)
+            except Exception:  # noqa: BLE001 - one account must not stop processing the rest
+                pass
+    waiting = [p for p in waiting if p.get("platform") == "youtube"]
     for uid in {p["user"] for p in waiting}:
         try:
             with ctx.as_user(uid):
@@ -345,6 +396,43 @@ def check_processing():
             pass
     if waiting:
         _save()
+
+
+def _check_tiktok(p):
+    acc = accounts.get(p["account"])
+    if not acc:
+        status = {"status": "DISCONNECTED"}
+    else:
+        try:
+            status = accounts.tiktok_status(acc, p["remote_id"])
+        except Exception:  # noqa: BLE001 - keep checking the existing upload after a temporary failure
+            status = {}
+    state = status.get("status")
+    if p.get("draft") and state in ("SEND_TO_USER_INBOX", "PUBLISH_COMPLETE"):
+        update = {"status": "draft", "sent_at": time.time(), "url": "", "error": None}
+        message = f"Sent to the TikTok drafts of {p['account_name']}: {p['title']}"
+    elif state == "PUBLISH_COMPLETE":
+        rid, url = accounts.tiktok_result(status, p.get("tt_username", ""), p["remote_id"])
+        update = {"status": "posted", "posted_at": time.time(), "remote_id": rid, "url": url, "error": None}
+        message = f"Posted to {p['account_name']}: {p['title']}"
+    elif state == "FAILED":
+        reason = str(status.get("fail_reason") or "no reason given")[:100]
+        update = {"status": "failed", "remote_id": "", "tt_no_retry": reason != "internal",
+                  "error": f"TikTok couldn't finish the upload ({reason})."}
+        message = update["error"]
+    elif state == "DISCONNECTED" or time.time() - p.get("uploaded_at", time.time()) > TT_PROCESSING_MAX:
+        update = {"status": "failed", "error": "Reconnect TikTok and retry to check the existing upload." if not acc else
+                  "TikTok hasn't confirmed this upload. Retry to check its existing status."}
+        message = update["error"]
+    else:
+        return
+    with _lock:
+        if p["status"] != "posting":
+            return
+        p.update(processing=False, **update)
+        _save()
+    _mirror(p)
+    creators.log(p["creator"], message)
 
 
 def _stats_for(recent):
@@ -390,6 +478,8 @@ def retry(pid):
         p = next((p for p in _mine() if p["id"] == pid), None)
         if not p or p["status"] not in ("failed", "cancelled"):
             raise ValueError("Only failed or cancelled posts can be retried.")
+        if p.get("tt_no_retry"):
+            raise ValueError("TikTok stopped this upload. Check its reason before creating a new post.")
         p.update(status="scheduled", due_at=time.time(), tries=0, error=None)
         _save()
     _mirror(p)
@@ -433,7 +523,7 @@ def _row(p, names) -> dict:
     """One post as the schedule shows it: never the owner's id, plus the clip's cover picture when it still exists."""
     r = {k: v for k, v in p.items() if k not in ("user", "remote_id", "tries", "waited")}
     r["creator_name"] = names.get(p.get("creator"), "")
-    r["at"] = p.get("posted_at") if p["status"] == "posted" and p.get("posted_at") else p["due_at"]
+    r["at"] = _at(p)
     job = jobs.get(p["job"])
     clip = next((c for c in job["clips"] if c["id"] == p["clip"]), None) if job else None
     r["cover"] = f"/media/{job['id']}/{clip['cover']}?v={clip.get('version', 0)}" if clip and clip.get("cover") else ""
@@ -453,7 +543,7 @@ def schedule(start, end) -> dict:
     names = {c["id"]: c["name"] for c in creators.all_creators()}
     rows = []
     for p in _mine():
-        t = p.get("posted_at") if p["status"] == "posted" and p.get("posted_at") else p["due_at"]
+        t = _at(p)
         if start <= t < end:
             rows.append(_row(p, names))
     rows.sort(key=lambda r: r["at"])
@@ -483,7 +573,7 @@ def overview() -> dict:
             "views": views, "earnings": round(views / 1000 * c["rate_per_1k"], 2)})
     names = {c["id"]: c["name"] for c in all_cs}
     queue = sorted((p for p in _posts if p["status"] in OPEN), key=lambda p: p["due_at"])
-    done = sorted((p for p in _posts if p["status"] in ("posted", "failed")), key=lambda p: -(p.get("posted_at") or p["due_at"]))[:15]
+    done = sorted((p for p in _posts if p["status"] in DELIVERED + ("failed",)), key=_at, reverse=True)[:15]
     show = [{**{k: v for k, v in p.items() if k != "user"}, "creator_name": names.get(p["creator"], "")} for p in queue + done]
     # last 14 days, oldest first, for the home graph
     days = [_day(time.time() - 86400 * i) for i in range(13, -1, -1)]

@@ -125,7 +125,13 @@ def main() -> int:
                 ("Studio owned projects and media intake", ["tests/test_editor.py"]),
                 ("Studio timeline rendering and media safety", ["tests/test_editor_render.py"]),
                 ("Studio persistent task lifecycle", ["tests/test_editor_tasks.py"]),
-                ("Studio application gates and integration", ["tests/test_editor_integration.py"])]
+                ("Studio application gates and integration", ["tests/test_editor_integration.py"]),
+                ("Generated-clip Studio owner and media export", ["tests/test_clipstudio.py"]),
+                ("Local source timeline and owned manual cuts", ["tests/test_source_edit.py"]),
+                ("Local live marking, pause and instructions", ["tests/test_live_controls.py"]),
+                ("Adaptive video layouts", ["tests/test_adaptive_layouts.py"]),
+                ("Link preview frames, caches and boundaries", ["tests/test_link_preview.py"]),
+                ("TikTok draft and direct post options", ["tests/test_tiktok_choices.py"])]
         node = shutil.which("node")
         if node:
             runs.append(("Studio browser state and draft lifecycle (mock DOM)", ["tests/test_editor_ui.cjs"]))

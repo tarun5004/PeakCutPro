@@ -1,14 +1,16 @@
 """Turns a time range into a vertical clip: 9:16 layout, bouncy word captions, hook title, cover."""
+import logging
 import re
 import shutil
 import subprocess
 import tempfile
 from pathlib import Path
 
-from . import config, roman, templates
+from . import config, roman, split, templates, track
 from .media import NO_WINDOW, run
 
 W, H = config.OUT_W, config.OUT_H
+log = logging.getLogger(__name__)
 
 # ASS colours are &HBBGGRR. `size` is the ASS font size (line height); _Font turns it into real pixels.
 STYLES = {
@@ -165,7 +167,8 @@ def install_fonts():
 LAYOUTS = {"blur": "Full frame + blurred fill", "zoom": "Zoomed in + blurred fill", "crop": "Fill the screen (centre crop)",
            "left": "Fill the screen, keep the left side", "right": "Fill the screen, keep the right side",
            "fit": "Full frame on black", "split": "Split screen: left half on top, right half below (two people)",
-           "gameplay": "Gameplay fills the screen, facecam in the corner"}
+           "gameplay": "Gameplay fills the screen, facecam in the corner",
+           "podcast": "Podcast split screen follows camera shots", "track": "Follow the speaker"}
 _FILLS = ("crop", "left", "right", "gameplay")      # layouts where the picture covers the whole frame
 
 
@@ -194,6 +197,31 @@ def _groups(words, per):
     if cur:
         out.append(cur)
     return out
+
+
+def _caption_rows(groups, start, end, cap_y, places):
+    """Keep caption phrases in the same part of the frame until the layout changes."""
+    rows = []
+    place = 0
+    for group in groups:
+        row = None
+        for word in group:
+            if places:
+                while place + 1 < len(places) and word["s"] - start >= places[place][1]:
+                    place += 1
+                _, until, y = places[place]
+            else:
+                until, y = end - start, cap_y
+            if row is None or row[1:] != (until, y):
+                row = ([], until, y)
+                rows.append(row)
+            row[0].append(word)
+    for i, (group, until, y) in enumerate(rows):
+        next_start = rows[i + 1][0][0]["s"] if i + 1 < len(rows) else end
+        first = max(0.0, group[0]["s"] - start)
+        last = min(until, min(group[-1]["e"] + 0.25, next_start) - start)
+        if last - first >= 0.02:
+            yield group, first, last, y
 
 
 def geometry(src_w, src_h, layout):
@@ -289,6 +317,238 @@ def _hook_events(hook, dur, y, info=None, look=None):
     return ev
 
 
+# Clip Studio animation and ASS helpers adapted from upstream PeakCut 9ba57479 (MIT).
+HOOK_SPEED = {"quick": 0.25, "normal": 0.45, "slow": 0.8}       # seconds an animation takes
+# each animation as steps (share of its time from, to; moved up/down from, to; size from, to; see-through from, to)
+HOOK_IN = {"fade": [(0, 1, 0, 0, 1, 1, 255, 0)],
+           "pop": [(0, .65, 0, 0, .3, 1.1, 255, 0), (.65, 1, 0, 0, 1.1, 1, 0, 0)],
+           "zoom": [(0, 1, 0, 0, 1.5, 1, 255, 0)],
+           "down": [(0, 1, -120, 0, 1, 1, 255, 0)],
+           "up": [(0, 1, 120, 0, 1, 1, 255, 0)],
+           "bounce": [(0, .55, -220, 0, 1, 1, 255, 0), (.55, .77, 0, -38, 1, 1, 0, 0), (.77, 1, -38, 0, 1, 1, 0, 0)]}
+HOOK_OUT = {"fade": [(0, 1, 0, 0, 1, 1, 0, 255)],
+            "pop": [(0, .35, 0, 0, 1, 1.1, 0, 0), (.35, 1, 0, 0, 1.1, .3, 0, 255)],
+            "zoom": [(0, 1, 0, 0, 1, 1.4, 0, 255)],
+            "up": [(0, 1, 0, -120, 1, 1, 0, 255)],
+            "down": [(0, 1, 0, 120, 1, 1, 0, 255)]}
+
+
+def hook_times(look, dur, words=1):
+    """When the heading is in (in: seconds its coming in takes), and when it starts going and how long that takes
+    (None: it stays to the end). dur: how long it's on screen at most."""
+    look = look or {}
+    base = HOOK_SPEED.get(look.get("speed"), HOOK_SPEED["quick"])
+    kind = look.get("in", "fade")
+    t_in = 0.0 if kind == "none" else base * 1.5 if kind == "bounce" else max(base, words * base * 0.4) if kind == "words" else base
+    out = look.get("out", "none")
+    at = max(float(look.get("after", 4)), t_in + 0.3)          # never before it's all in
+    if out == "none" or at + base >= dur - 0.05:
+        return t_in, None
+    return t_in, (at, base)
+
+def _studio_hook_events(hook, dur, y, info=None, look=None):
+    """The heading: dark text in a white rounded box that fits it, on one or two balanced lines (never more: a longer
+    heading is made smaller instead), with its emoji
+    after the last word. `info` (when given) receives where each emoji goes and where the box ends.
+    `look`: a style's heading (font, text colour, box on or off and its colour); without it, the classic white box."""
+    if look:
+        font, ink, boxc, boxed = look["font"], _bgr(look["color"]), _bgr(look["bgc"]), look["bg"]
+    else:
+        font, ink, boxc, boxed = HOOK["font"], HOOK["ink"], HOOK["box"], True
+    f, size = _Font.get(font), int(round((look.get("size", HOOK["size"]) if look else HOOK["size"]) * hook_scale(font)))
+    text, emoji = split_hook(hook)
+    if look and look.get("upper"):
+        text = text.upper()
+    if info is None or not emoji_font():
+        emoji = []
+    words = text.split()
+    if not words and not emoji:
+        return []
+    gap = lambda sz: sz * 0.16                                                       # noqa: E731
+    e_w = lambda sz: f.em(sz) * 1.02                                                 # noqa: E731
+    extra = lambda sz: len(emoji) * (e_w(sz) + gap(sz))                              # noqa: E731
+
+    def widths(lines, sz):
+        ws = [f.width(l, sz) for l in lines]
+        ws[-1] += extra(sz)
+        return ws
+    lines = [" ".join(words)]
+    for n in (1, 2):                    # one line, or two; past that the text is made smaller, never a third line
+        if n > max(1, len(words)):
+            break
+        lines = _split_lines(words, n, lambda ls: max(widths(ls, size))) if words else [""]
+        if max(widths(lines, size)) <= HOOK["max_w"]:
+            break
+    widest = max(widths(lines, size))
+    if widest > HOOK["max_w"]:
+        size = max(40, int(size * HOOK["max_w"] / widest))
+        widest = max(widths(lines, size))
+    line_h = f.em(size) * 1.16
+    bw, bh = widest + 2 * HOOK["pad_x"], line_h * len(lines) + 2 * HOOK["pad_y"]
+    align, rot = (look or {}).get("align", "center"), int((look or {}).get("rot") or 0)
+    side = 72
+    mx = W / 2 if align == "center" else side + bw / 2 if align == "left" else W - side - bw / 2   # the box's middle, across
+    rad = (look or {}).get("r")
+    x0, y0, r = mx - bw / 2, y - bh / 2, min(HOOK["radius"] if rad is None else rad, bh / 2)
+    x1, y1 = x0 + bw, y0 + bh
+    n = lambda v: f"{v:.0f}"                                                         # noqa: E731
+    box = (f"m {n(x0 + r)} {n(y0)} l {n(x1 - r)} {n(y0)} b {n(x1)} {n(y0)} {n(x1)} {n(y0)} {n(x1)} {n(y0 + r)} "
+           f"l {n(x1)} {n(y1 - r)} b {n(x1)} {n(y1)} {n(x1)} {n(y1)} {n(x1 - r)} {n(y1)} "
+           f"l {n(x0 + r)} {n(y1)} b {n(x0)} {n(y1)} {n(x0)} {n(y1)} {n(x0)} {n(y1 - r)} "
+           f"l {n(x0)} {n(y0 + r)} b {n(x0)} {n(y0)} {n(x0)} {n(y0)} {n(x0 + r)} {n(y0)}")
+    edge = look.get("outline", 0 if boxed else 6) if look else 0          # a black edge round the letters
+    txt = (f"\\fn{font}\\c&H{ink}&" + (f"\\bord{edge}\\3c&H000000&" if edge else "")) if look else ""
+    n_words = max(1, len(words))
+    t_in, t_out = hook_times(look, dur, n_words)
+    kind_in = (look or {}).get("in", "fade")
+    kind_out = (look or {}).get("out", "none")
+    # the box, drawn from its own corner so it can grow and shrink about its middle
+    rbox = (f"m {n(r)} 0 l {n(bw - r)} 0 b {n(bw)} 0 {n(bw)} 0 {n(bw)} {n(r)} l {n(bw)} {n(bh - r)} b {n(bw)} {n(bh)} {n(bw)} {n(bh)} "
+            f"{n(bw - r)} {n(bh)} l {n(r)} {n(bh)} b 0 {n(bh)} 0 {n(bh)} 0 {n(bh - r)} l 0 {n(r)} b 0 0 0 0 {n(r)} 0")
+    parts = []                          # (layer, kind, how it's drawn, x off the middle, y off the middle)
+    if boxed:
+        parts.append((3, "box", f"\\c&H{boxc}&\\p1}}{rbox}{{\\p0", 0, 0))
+    import math
+    cs_, sn_ = math.cos(math.radians(rot)), math.sin(math.radians(rot))
+
+    def turned(px, py):             # a point of the heading, where the tilt puts it (it turns about its middle)
+        dx, dy = px - mx, py - y
+        return mx + dx * cs_ + dy * sn_, y - dx * sn_ + dy * cs_
+    for i, line in enumerate(lines):
+        mid = y - line_h * (len(lines) - 1) / 2 + i * line_h
+        tw = f.width(line, size) if line else 0.0
+        whole = tw + (extra(size) if emoji and i == len(lines) - 1 else 0)   # the last line is its words and emoji, as one
+        start = mx - whole / 2 if align == "center" else x0 + HOOK["pad_x"] if align == "left" else x1 - HOOK["pad_x"] - whole
+        cx = start + tw / 2
+        if emoji and i == len(lines) - 1:
+            x = start + tw + gap(size)
+            for ch in emoji:
+                ex, ey = turned(x + e_w(size) / 2, mid)
+                info["emoji"].append({"ch": ch, "x": int(round(ex - e_w(size) / 2)), "y": int(round(ey - e_w(size) / 2)), "size": int(round(e_w(size)))})
+                x += e_w(size) + gap(size)
+        if line:
+            parts.append((4, "text", line, cx - mx, mid - f.cap_shift(size) - y))
+    word_no = [0]
+
+    def draw(p, a, b, s0=1.0, s1=1.0, dy0=0.0, dy1=0.0, a0=0, a1=0, words_from=None):
+        layer, kind, what, ox, oy = p
+        if b - a < 0.005:
+            return
+        ms = int(round((b - a) * 1000))
+        if kind == "box":
+            xa, ya = mx - bw * s0 / 2, y + dy0 - bh * s0 / 2
+            xb, yb = mx - bw * s1 / 2, y + dy1 - bh * s1 / 2
+            al = "\\an7"
+        else:
+            xa, ya, xb, yb = mx + ox * s0, y + oy * s0 + dy0, mx + ox * s1, y + oy * s1 + dy1
+            al = "\\an5"
+        if rot:
+            al += f"\\org({mx:.0f},{y + dy0:.0f})\\frz{rot}"
+        where = (f"\\pos({xa:.0f},{ya:.0f})" if (round(xa), round(ya)) == (round(xb), round(yb))
+                 else f"\\move({xa:.0f},{ya:.0f},{xb:.0f},{yb:.0f},0,{ms})")
+        tags = al + where
+        if (s0, s1) != (1.0, 1.0):
+            tags += f"\\fscx{s0 * 100:.0f}\\fscy{s0 * 100:.0f}"
+        if a0:
+            tags += f"\\alpha&H{a0:02X}&"
+        moves = ("" if s0 == s1 else f"\\fscx{s1 * 100:.0f}\\fscy{s1 * 100:.0f}") + ("" if a0 == a1 else f"\\alpha&H{a1:02X}&")
+        if moves:
+            tags += f"\\t(0,{ms},{moves})"
+        if kind == "box":
+            body = f"{{{tags}{what}}}"
+        else:
+            body = f"{{{tags}\\fs{size}{txt}}}"
+            if words_from is not None:      # word by word: each word shows in turn, its place kept from the start
+                step = words_from
+                out = []
+                for w in what.split(" "):
+                    t0 = int(round(word_no[0] * step * 1000))
+                    out.append(f"{{\\alpha&HFF&\\t({t0},{t0 + 90},\\alpha&H00&)}}{w}")
+                    word_no[0] += 1
+                body += " ".join(out)
+            else:
+                body += what
+        ev.append(f"Dialogue: {layer},{_ts(a)},{_ts(b)},Hook,,0,0,0,,{body}")
+
+    ev = []
+    t_in = min(t_in, dur)
+    hold_to = t_out[0] if t_out else dur
+    for p in parts:
+        steps = HOOK_IN.get(kind_in)
+        if kind_in == "words":
+            if p[1] == "box":
+                draw(p, 0, min(t_in, hold_to) * 0.4, a0=255, a1=0)
+                draw(p, min(t_in, hold_to) * 0.4, hold_to)
+            else:
+                draw(p, 0, hold_to, words_from=t_in / n_words if t_in else None)
+        elif steps:
+            for f0, f1, d0, d1, s0, s1, a0, a1 in steps:
+                draw(p, f0 * t_in, f1 * t_in, s0, s1, d0, d1, a0, a1)
+            draw(p, t_in, hold_to)
+        else:
+            draw(p, 0, hold_to)
+        if t_out:
+            for f0, f1, d0, d1, s0, s1, a0, a1 in HOOK_OUT[kind_out]:
+                draw(p, t_out[0] + f0 * t_out[1], t_out[0] + f1 * t_out[1], s0, s1, d0, d1, a0, a1)
+    if info is not None:
+        info["bottom"] = y1
+        # the emoji: in once the heading is, out with it (seconds from when the heading starts)
+        info["hook_in"] = (max(0.0, t_in - 0.16), 0.16)
+        info["hook_out"] = t_out
+    return ev
+
+
+def _shift(event, by):
+    """An ASS line moved later by `by` seconds."""
+    def t(v):
+        h, m, s = v.split(":")
+        return int(h) * 3600 + int(m) * 60 + float(s)
+    head, a, b, rest = event.split(",", 3)
+    return f"{head},{_ts(t(a) + by)},{_ts(t(b) + by)},{rest}"
+
+
+def _move_x(event, dx):
+    """An ASS line moved dx pixels across: its \\pos and \\move places."""
+    def pos(m):
+        return "\\pos(%.0f,%s)" % (float(m.group(1)) + dx, m.group(2))
+
+    def mov(m):
+        g = m.groups()
+        return "\\move(%.0f,%s,%.0f,%s%s)" % (float(g[0]) + dx, g[1], float(g[2]) + dx, g[3], g[4] or "")
+    event = re.sub(r"\\pos\(([-\d.]+),([-\d.]+)\)", pos, event)
+    return re.sub(r"\\move\(([-\d.]+),([-\d.]+),([-\d.]+),([-\d.]+)((?:,[-\d.]+){0,2})\)", mov, event)
+
+
+def text_layers_ass(texts, times):
+    """The Studio's own text layers as a subtitle file: each drawn like a heading (its font, colours, box, size, place
+    and animation), from when it comes in, for as long as it stays. times(t): the finished clip's moment for t."""
+    head = f"""[Script Info]
+ScriptType: v4.00+
+PlayResX: {W}
+PlayResY: {H}
+WrapStyle: 2
+ScaledBorderAndShadow: yes
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Hook,{HOOK['font']},{HOOK['size']},&H00{HOOK['ink']},&H00{HOOK['ink']},&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,0,0,5,0,0,0,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+"""
+    ev = []
+    for t in texts:
+        a, b = times(t["at"]), times(t["at"] + t["dur"])
+        if b - a < 0.1:
+            continue
+        look = dict(t, out=t["out"] if t["out"] != "none" else "fade")
+        look["after"] = max(0.3, b - a - HOOK_SPEED.get(look.get("speed"), 0.25) - 0.1)     # gone by its end, with its way out
+        dx = int(round(W * (t.get("x", 50) - 50) / 100))      # moved left or right of the middle
+        for e in _studio_hook_events(_clean(t["text"]), b - a, int(H * t.get("y", 50) / 100), None, look):
+            ev.append(_shift(_move_x(e, dx) if dx else e, a))
+    return head + "\n".join(ev) + "\n"
+
+
 def _bgr(rgb):
     return rgb[4:6] + rgb[2:4] + rgb[0:2]
 
@@ -323,7 +583,7 @@ def _in_script(text, script) -> bool:
 
 
 def build_ass(words, start, end, hook, style_name, highlight, hook_y, cap_y, note="", info=None, show_hook=True, hook_look=None,
-              script="") -> str:
+              script="", hook_at=None, places=None) -> str:
     """style_name: a template's caption settings (dict), or one of the old style names. script: "ur" or "hi" when the
     captions are in Urdu or Hindi script."""
     st = _cap_style(style_name)
@@ -352,7 +612,12 @@ Style: Note,{HOOK['font']},46,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,0,0,0,
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
     dur = end - start
-    ev = _hook_events(_clean(hook), dur, hook_y, info, hook_look) if show_hook else []
+    ev = []
+    if show_hook:
+        if hook_at is None:
+            ev = _hook_events(_clean(hook), dur, hook_y, info, hook_look)
+        elif hook_at < dur:
+            ev = [_shift(line, hook_at) for line in _studio_hook_events(_clean(hook), dur - hook_at, hook_y, info, hook_look)]
     note = _clean(note)[:60]
     if note:                            # the campaign's fixed line (a tag, a link), small, just under the heading
         nf, ns = _Font.get(HOOK["font"]), 46
@@ -365,13 +630,9 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     inside = sorted((w for w in inside if w["w"]), key=lambda w: w["s"])
     for i, w in enumerate(inside[:-1]):
         w["e"] = max(w["s"], min(w["e"], inside[i + 1]["s"]))
-    groups = _groups(inside, st["per"])
+    rows = _caption_rows(_groups(inside, st["per"]), start, end, cap_y, places)
     if script in SCRIPT_FONTS:                           # a whole line at a time: the word being said in its colour
-        for gi, g in enumerate(groups):
-            g_start = max(0.0, g[0]["s"] - start)
-            g_end = min(g[-1]["e"] + 0.25, groups[gi + 1][0]["s"] if gi + 1 < len(groups) else end) - start
-            if g_end - g_start < 0.02:
-                continue
+        for g, g_start, g_end, cap_y in rows:
             texts = [re.sub(r"[.,;:]+$", "", x["w"]) for x in g]
             size = st["size"]
             wide = f.width(" ".join(texts), size)
@@ -397,11 +658,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                 if b - a >= 0.02:
                     ev.append(f"Dialogue: 1,{_ts(a)},{_ts(b)},Cap,,0,0,0,,{{{pos}}}{line(i)}")
         return head + "\n".join(ev) + "\n"
-    for gi, g in enumerate(groups):
-        g_start = max(0.0, g[0]["s"] - start)
-        g_end = min(g[-1]["e"] + 0.25, groups[gi + 1][0]["s"] if gi + 1 < len(groups) else end) - start
-        if g_end - g_start < 0.02:
-            continue
+    for g, g_start, g_end, cap_y in rows:
         texts = []
         for x in g:
             t = re.sub(r"[.,;:]+$", "", x["w"])
@@ -549,7 +806,7 @@ def needed_height(look, cam_src=None, aspect=16 / 9) -> int:
         return max(dw / (rw * aspect), dh / rh) / SLACK
     if cam and cam["stack"]:
         dw, dh = W, H - cam["bh"]
-    elif look["layout"] in _FILLS:
+    elif look["layout"] in _FILLS or look["layout"] in ("podcast", "track"):
         dw, dh = W, H
     elif look["layout"] == "zoom":
         dw, dh = W, 1000
@@ -647,8 +904,27 @@ def render_clip(src: Path, out_dir: Path, name: str, clip: dict, words: list, sr
         gx, gy = _even(src_w * gs["x"]) if gs["x"] else 0, _even(src_h * gs["y"]) if gs["y"] else 0
         gw, gh = min(_even(src_w * gs["w"]), src_w - gx), min(_even(src_h * gs["h"]), src_h - gy)
         crop = f"crop={gw}:{gh}:{gx}:{gy},"
-    layout, fg_h, hook_y, cap_y = geometry(gw if gs else src_w, gh if gs else src_h, look["layout"])
-    cam = cam_plan(look.get("cam"), look.get("cam_src") or extras.get("cam"), src_w, src_h)   # drawn on the style, else found
+    seen_w, seen_h = (gw, gh) if gs else (src_w, src_h)
+    layout = look["layout"]
+    picture, places = "", None
+    if layout in ("podcast", "track"):
+        planner, fallback = (split, "blur") if layout == "podcast" else (track, "crop")
+        try:
+            plan = planner.plan(src, start, end, seen_w, seen_h, crop)
+            if plan:
+                picture = planner.graph(plan, crop)
+                if layout == "podcast":
+                    places = split.cap_places(plan)
+        except Exception:  # the original framing still works when optional face analysis fails
+            log.warning("Adaptive framing failed for %s", layout, exc_info=True)
+        layout, fg_h, hook_y, cap_y = geometry(seen_w, seen_h, fallback)
+        if picture:
+            layout = look["layout"]
+            if places:
+                hook_y, cap_y = 200, places[0][2]
+    else:
+        layout, fg_h, hook_y, cap_y = geometry(seen_w, seen_h, layout)
+    cam = None if picture else cam_plan(look.get("cam"), look.get("cam_src") or extras.get("cam"), src_w, src_h)
     # The gameplay layout: the webcam (found in pixels of the source, clip["facecam"]) in the top corner of the game,
     # and the heading just below it. With a style's own cam box, that box is used instead.
     face = clip.get("facecam") if layout == "gameplay" and not cam and not gs else None
@@ -666,7 +942,9 @@ def render_clip(src: Path, out_dir: Path, name: str, clip: dict, words: list, sr
     show_caps = look["cap"]["show"] and clip.get("captions", True) is not False     # the style, and the captions switch
     ass = build_ass(words if show_caps else [], start, end, clip.get("hook", ""), look["cap"], clip.get("highlight_words", []),
                     hook_y, cap_y, note=extras.get("note", ""), info=info, show_hook=look["hook"]["show"],
-                    hook_look=look["hook"], script=clip.get("script") or "")
+                    hook_look=look["hook"], script=clip.get("script") or "",
+                    hook_at=0.0 if "in" in look["hook"] else None,
+                    places=places if look["cap"]["y"] is None else None)
     # The clip is made in a short work folder and moved into place afterwards. The caption step of ffmpeg cannot
     # open files whose full path is longer than 260 characters on Windows, which a data folder deep inside other
     # folders easily reaches. Inside the work folder every name is short and relative (a drive colon would also
@@ -675,14 +953,19 @@ def render_clip(src: Path, out_dir: Path, name: str, clip: dict, words: list, sr
     try:
         # The title and description are also written into the file itself, for any place that reads them from it.
         meta = {"title": clip.get("title") or "", "description": clip.get("description") or "", "comment": clip.get("description") or ""}
-        got = _render_in(work, src, out_dir, name, start, end, layout, fg_h, ass, look, cam, crop, face, info, extras, meta)
+        got = _render_in(work, src, out_dir, name, start, end, layout, fg_h, ass, look, cam, crop, face, info, extras, meta,
+                         picture=picture)
+        if extras.get("studio_layer"):
+            got.update(hook_y=hook_y, cap_y=cap_y)
+            if places:
+                got["cap_places"] = places
         return dict(got, layout=layout)
     finally:
         shutil.rmtree(work, ignore_errors=True)
 
 
 def _render_in(work: Path, src: Path, out_dir: Path, name: str, start, end, layout, fg_h, ass: str, look, cam, crop, face,
-               info, extras, meta) -> dict:
+               info, extras, meta, picture="") -> dict:
     global _qsv_ok
     (work / f"{name}.ass").write_text(ass, encoding="utf-8")
     (work / "f").mkdir()
@@ -694,7 +977,9 @@ def _render_in(work: Path, src: Path, out_dir: Path, name: str, start, end, layo
             more += ["-loop", "1", "-i", f.name]
             frame[k] = n
             n += 1
-    if cam:
+    if picture:
+        fc = picture
+    elif cam:
         fc = cam_filter(cam, layout, fg_h, crop, frame)
     else:
         fc = _filter(layout, fg_h, face).replace("[0:v]", "[0:v]" + crop, 1)
@@ -709,7 +994,8 @@ def _render_in(work: Path, src: Path, out_dir: Path, name: str, start, end, layo
         png = work / f"{name}.e{i}.png"
         if emoji_png(e["ch"], png, e["size"]):
             more += ["-loop", "1", "-i", png.name]
-            fc += (f";[{n}:v]format=rgba,fade=t=in:st=0:d=0.16:alpha=1[e{i}];"
+            appear, rise = info.get("hook_in", (0, 0.16))
+            fc += (f";[{n}:v]format=rgba,fade=t=in:st={appear:.3f}:d={rise:.3f}:alpha=1[e{i}];"
                    f"[{last}][e{i}]overlay={e['x']}:{e['y']}:shortest=1[ve{i}]")
             last, n = f"ve{i}", n + 1
     base = ["ffmpeg", "-y", "-v", "error", "-ss", f"{start:.2f}", "-t", f"{end - start:.2f}", "-i", str(src), *more,

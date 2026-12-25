@@ -15,22 +15,28 @@ class Busy(Exception):
 
 
 def _busy(job) -> bool:
-    return job["status"] in ("queued", "running", "live") or job["id"] in live.SESSIONS
+    from . import source_edit
+    return (job["status"] in ("queued", "running", "live") or job["id"] in live.SESSIONS
+            or jobs.retention_busy(job) or source_edit.busy(job=job) or any(clip.get("studio_pending") for clip in job.get("clips", [])))
 
 
 # ---------------------------------------------------------------- clips and videos
 def delete_clip(jid: str, cid: str) -> bool:
     """Remove one clip and its files. The video and its other clips stay."""
-    job = jobs.get(jid)
-    if not job:
-        return False
-    clip = next((c for c in job["clips"] if c["id"] == cid), None)
-    if not clip:
-        return False
-    if clip.get("status") in ("queued", "rendering"):
-        raise Busy("This clip is still being made. Wait for it to finish first.")
-    job["clips"] = [c for c in job["clips"] if c["id"] != cid]
-    jobs.save(job)
+    from . import clipstudio, clipstudio_jobs
+
+    with jobs._lock:
+        job = jobs.get(jid)
+        if not job:
+            return False
+        clip = next((c for c in job["clips"] if c["id"] == cid), None)
+        if not clip:
+            return False
+        if (clip.get("status") in ("queued", "rendering") or clip.get("studio_pending")
+                or jobs.retention_busy(job) or job["user"] in clipstudio_jobs._uploading):
+            raise Busy("This clip is still being made. Wait for it to finish first.")
+        job["clips"] = [c for c in job["clips"] if c["id"] != cid]
+        jobs.save(job)
     d = Path(job["dir"])
     for name in (clip.get("file"), clip.get("cover")):
         if name:
@@ -49,6 +55,8 @@ def delete_clip(jid: str, cid: str) -> bool:
             p.unlink(missing_ok=True)
     for left in (d / "clips").glob(f"{cid}.src.*"):    # an older piece for this clip, from before it was fetched again
         left.unlink(missing_ok=True)
+    for asset in clipstudio.files_of(job, clip):
+        asset.unlink(missing_ok=True)
     ctx.bump()
     return True
 

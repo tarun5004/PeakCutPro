@@ -45,6 +45,13 @@ sessions = sa.Table(
     sa.Column("ip", sa.String(64)),
     sa.Column("agent", sa.String(300)),
 )
+social_oauth_states = sa.Table(
+    "social_oauth_states", meta,
+    sa.Column("token_hash", sa.String(64), primary_key=True),
+    sa.Column("user_id", sa.String(40), sa.ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True),
+    sa.Column("platform", sa.String(12), nullable=False),
+    sa.Column("expires_at", sa.Float, nullable=False, index=True),
+)
 usage = sa.Table(                                                             # one row per AI call
     "usage", meta,
     sa.Column("id", sa.Integer, primary_key=True, autoincrement=True),

@@ -10,7 +10,7 @@ from fastapi.responses import FileResponse
 from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 
-from . import editor
+from . import config, editor
 
 router = APIRouter(prefix="/api/studio")
 
@@ -65,7 +65,10 @@ def _write_chunk(stream, chunk):
 @router.get("/projects")
 def projects():
     with _errors():
-        return {"projects": editor.list_projects()}
+        result = {"projects": editor.list_projects()}
+        if config.env("PEAKCUT_AZURE_STORAGE_ACCOUNT"):
+            result["on_demand"] = True
+        return result
 
 
 @router.post("/projects")

@@ -179,7 +179,7 @@ if (typeof document !== 'undefined') (() => {
     renderProjects();
   }
   async function beforeSwitch() { if (state.busy) throw new Error('Wait for the current upload/import to finish.'); await save(); }
-  async function loadProjects() { const list = await api(`${base}/projects`); state.projects = list.projects; renderProjects(); }
+  async function loadProjects() { const list = await api(`${base}/projects`); state.projects = list.projects; state.onDemand = list.on_demand; renderProjects(); }
   function stopProjectPolling() { clearTimeout(pollTimer); pollTimer = null; state.taskEpoch++; }
   function beginProjectTransition() { stopProjectPolling(); state.loadingProject = true; }
   function currentTaskScope(scope) { return !state.loadingProject && scope.epoch === state.epoch && scope.sequence === state.taskEpoch && scope.id === state.project?.id; }
@@ -409,9 +409,17 @@ if (typeof document !== 'undefined') (() => {
       const result = await api(`${base}/projects/${scope.id}/tasks`); if (!currentTaskScope(scope)) return;
       state.tasks = result.tasks; renderTasks();
       for (const task of result.tasks) { if (!currentTaskScope(scope)) return; await processCompleted(task, initial, scope); }
-    } catch (error) { if (currentTaskScope(scope)) notify('Task status unavailable: ' + error.message + ' Checking again shortly.', 'error'); }
-    finally { if (currentTaskScope(scope)) pollTimer = setTimeout(() => run(() => pollTasks()), state.tasks.some(active) ? 1100 : 5000); }
+    } catch (error) { if (currentTaskScope(scope)) notify('Task status unavailable: ' + error.message, 'error'); }
+    finally {
+      const working = state.tasks.some(active);
+      if (currentTaskScope(scope) && (!state.onDemand || (working && !document.hidden))) {
+        pollTimer = setTimeout(() => { if (!state.onDemand || !document.hidden) run(() => pollTasks()); }, working ? 1100 : 5000);
+      }
+    }
   }
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && state.onDemand && state.project) run(() => pollTasks());
+  });
   async function submitTask(kind) {
     await save(); if (state.blocked || state.busy) throw new Error('Finish the pending project action first.');
     if (kind === 'captions' && state.project.captions.words.length && !confirm('Generate captions again? This replaces the saved source words after recognition succeeds.')) return;

@@ -1,10 +1,14 @@
 """One-click Connect for YouTube, Instagram and TikTok, and posting to each. The platforms are replaced by
 stand-ins answering the way their documentation says, so nothing leaves this machine."""
-import json, os, sys, tempfile, time
+import hashlib, json, os, subprocess, sys, tempfile, time
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
+from unittest.mock import patch
 from urllib.parse import parse_qs, urlparse
 os.environ["PEAKCUT_DATA"] = tempfile.mkdtemp(prefix="pc-connect-")
 os.environ.update(DATABASE_URL="", PEAKCUT_ACCOUNTS="1", PEAKCUT_PUBLIC_URL="https://clips.example.com", PEAKCUT_VERIFY_EMAIL="0",
-                  GOOGLE_CLIENT_ID="", GOOGLE_CLIENT_SECRET="", GOOGLE_CLIENT_FILE="", PEAKCUT_IG_APP_ID="", PEAKCUT_IG_APP_SECRET="",
+                  GOOGLE_CLIENT_ID="", GOOGLE_CLIENT_SECRET="", GOOGLE_CLIENT_FILE="", PEAKCUT_YOUTUBE_CLIENT_ID="",
+                  PEAKCUT_YOUTUBE_CLIENT_SECRET="", PEAKCUT_IG_APP_ID="", PEAKCUT_IG_APP_SECRET="", PEAKCUT_IG_CONFIG_ID="",
                   PEAKCUT_TIKTOK_CLIENT_KEY="", PEAKCUT_TIKTOK_CLIENT_SECRET="")
 sys.path.insert(0, ".")
 from pathlib import Path
@@ -70,14 +74,21 @@ class R:
             raise ValueError
         return self._d
 calls, uploads, tt = [], [], {"audited": False, "status": 0}
-def post(url, data=None, json=None, headers=None, params=None, timeout=None, content=None):
+def post(url, data=None, json=None, headers=None, params=None, timeout=None, content=None, files=None):
     calls.append(("POST", url, data or json, headers or {}))
     if url == "https://oauth2.googleapis.com/token":
         return R(200, {"access_token": "yt-access", "refresh_token": "yt-refresh", "expires_in": 3600})
     if url == "https://api.instagram.com/oauth/access_token":
-        if data["code"] != "igcode":
-            return R(400, {"error_message": "bad code"})
-        return R(200, {"data": [{"access_token": "ig-short", "user_id": "17841", "permissions": "instagram_business_basic,instagram_business_content_publish"}]})
+        if data is not None or not files or any(file[0] is not None for file in files.values()):
+            return R(400, {"error_message": "expected multipart form fields"})
+        form = {name: file[1] for name, file in files.items()}
+        if form["redirect_uri"] != BASE + "/oauth/instagram/callback" or form["grant_type"] != "authorization_code":
+            return R(400, {"error_message": "bad redirect or grant type"})
+        if form["code"] not in ("igcode", "ig-limited"):
+            return R(400, {"error_message": f"bad code from client secret {form['client_secret']}"})
+        permissions = (accounts.IG_SCOPES if form["code"] == "igcode" else
+                       ["instagram_business_basic", "instagram_business_content_publish_other"])
+        return R(200, {"data": [{"access_token": "ig-short", "user_id": "17841", "permissions": permissions}]})
     if url.endswith("/oauth/token/"):
         if data.get("grant_type") == "refresh_token":
             return R(200, {"access_token": "tt-access-2", "refresh_token": "tt-refresh-2", "expires_in": 7200, "open_id": "oid", "scope": "user.info.basic,video.publish"})
@@ -108,7 +119,7 @@ def get(url, params=None, headers=None, timeout=None):
     if url == "https://graph.instagram.com/access_token":
         return R(200, {"access_token": "ig-long", "token_type": "bearer", "expires_in": 5183944})
     if url == "https://graph.instagram.com/me":
-        return R(200, {"user_id": "17841", "username": "clipper", "account_type": "MEDIA_CREATOR"})
+        return R(200, {"data": [{"user_id": "17841", "username": "clipper", "account_type": "MEDIA_CREATOR"}]})
     if url == "https://graph.facebook.com/v21.0/oauth/access_token":
         if params.get("grant_type") == "fb_exchange_token":
             return R(200, {"access_token": "fb-long-token", "expires_in": 5184000})
@@ -144,6 +155,11 @@ q = parse_qs(loc.query)
 check("Instagram: Instagram's own page, with publishing permission", (loc.netloc, q["client_id"][0], "instagram_business_content_publish" in q["scope"][0]),
       ("www.instagram.com", "1234567890", True))
 check("Instagram: connected, with the #_ Instagram adds to the code removed", "connected=instagram" in back.headers["location"])
+_, denied = connect(b, "instagram", "ig-limited")
+check("Instagram: consent must contain the exact publishing permission", "permission+to+publish" in denied.headers["location"])
+_, invalid = connect(b, "instagram", "invalid")
+check("Instagram: token exchange failure does not expose the app secret",
+      ("connect_error" in invalid.headers["location"], "instagram-secret-value" in invalid.headers["location"]), (True, False))
 loc, back = connect(b, "tiktok")
 q = parse_qs(loc.query)
 check("TikTok: TikTok's own page, asking to post", (loc.netloc, q["client_key"][0], q["scope"][0]), ("www.tiktok.com", "awtiktokkey123", "user.info.basic,video.publish"))
@@ -153,14 +169,76 @@ check("all three accounts are listed with their names", (accs["youtube"]["name"]
       ("My Channel", "@clipper", "@streamerclips"))
 check("tokens never reach the page", any(t in b.get("/api/accounts").text for t in ("ig-long", "tt-access", "yt-refresh")), False)
 check("someone else's accounts are not mine", a.get("/api/accounts").json(), [])
+
+# ---- YouTube can use its own app while old connections keep the client that issued them
+youtube_env = {"PEAKCUT_YOUTUBE_CLIENT_ID": "dedicated-client.apps", "GOOGLE_CLIENT_ID": "legacy-client.apps",
+               "GOOGLE_CLIENT_SECRET": "legacy-test-secret"}
+with patch.dict(os.environ, youtube_env), patch.object(accounts, "_apps_saved", return_value={}):
+    config._kept.pop("google", None)
+    check("an incomplete dedicated pair uses both legacy Google credentials", accounts.app_keys("google"),
+          ("legacy-client.apps", "legacy-test-secret"))
+    os.environ["PEAKCUT_YOUTUBE_CLIENT_SECRET"] = "dedicated-test-secret"
+    dedicated_start, dedicated_back = connect(a, "youtube")
+    check("dedicated YouTube credentials drive the authorization and callback",
+          (parse_qs(dedicated_start.query)["client_id"][0], "connected=youtube" in dedicated_back.headers["location"]),
+          ("dedicated-client.apps", True))
+    token_form = next(c[2] for c in reversed(calls) if c[1] == "https://oauth2.googleapis.com/token")
+    check("the dedicated secret stays in the server-side exchange", token_form["client_secret"] == "dedicated-test-secret")
+    check("Google site sign-in still uses its original client", config.google_client()[0], "legacy-client.apps")
+    with ctx.as_user(boss.id):
+        dedicated_account = accounts.get("yt_UC123")
+        dedicated_account["expires"] = 0
+        accounts._yt_token(dedicated_account)
+        check("refreshing a new record uses the recorded issuing client", calls[-1][2]["client_id"], "dedicated-client.apps")
+        legacy_account = {**dedicated_account, "expires": 0}
+        legacy_account.pop("oauth_client_id")
+        accounts._yt_token(legacy_account)
+        check("refreshing an older record without an issuing client keeps using legacy Google", calls[-1][2]["client_id"], "legacy-client.apps")
+    config._kept.pop("google", None)
+
+# ---- one DB-backed, expiring callback per owner and platform
 r = b.get("/oauth/tiktok/callback", params={"code": "x", "state": "made-up"})
 check("a made-up return is refused", "connect_error" in r.headers["location"])
 r = b.get("/oauth/tiktok/callback", params={"error": "access_denied"})
 check("cancelling on the platform says so", "cancelled" in r.headers["location"])
 loc = urlparse(a.get("/oauth/tiktok/start").headers["location"])
-r = b.get("/oauth/tiktok/callback", params={"code": "c", "state": parse_qs(loc.query)["state"][0]})
+state = parse_qs(loc.query)["state"][0]
+callback = {"code": "c", "state": state}
+r = b.get("/oauth/tiktok/callback", params=callback)
 check("one person's sign-in cannot be finished by another", "connect_error" in r.headers["location"])
+check("a state cannot finish a different platform", "connect_error" in a.get("/oauth/youtube/callback", params=callback).headers["location"])
+check("wrong owner and platform attempts leave the matching callback usable",
+      "connected=tiktok" in a.get("/oauth/tiktok/callback", params=callback).headers["location"])
+check("the successful callback cannot be replayed", "connect_error" in a.get("/oauth/tiktok/callback", params=callback).headers["location"])
 check("an unknown platform does not exist", b.get("/oauth/myspace/start").status_code, 404)
+with ctx.as_user(user.id):
+    cold_state = accounts._new_state("youtube")
+    expired_state = accounts._new_state("youtube")
+    racing_state = accounts._new_state("youtube")
+with db.engine.begin() as conn:
+    conn.execute(db.social_oauth_states.update().where(
+        db.social_oauth_states.c.token_hash == hashlib.sha256(expired_state.encode()).hexdigest()).values(expires_at=db.now() - 1))
+check("an expired state cannot finish a callback", "connect_error" in b.get(
+    "/oauth/youtube/callback", params={"code": "x", "state": expired_state}).headers["location"])
+cold_code = ("import sys\nfrom studio import accounts, ctx\n"
+             "with ctx.as_user(sys.argv[1]):\n    accounts._take_state(sys.argv[2], 'youtube')\n")
+fresh_process = subprocess.run([sys.executable, "-c", cold_code, user.id, cold_state], capture_output=True, timeout=30)
+check("a fresh process can consume state from the same database", fresh_process.returncode, 0)
+check("state consumed by another process cannot be replayed", "connect_error" in b.get(
+    "/oauth/youtube/callback", params={"code": "x", "state": cold_state}).headers["location"])
+barrier = Barrier(2, timeout=5)
+def take_racing_state():
+    with ctx.as_user(user.id):
+        barrier.wait()
+        try:
+            accounts._take_state(racing_state, "youtube")
+        except ValueError:
+            return False
+        return True
+
+with ThreadPoolExecutor(max_workers=2) as pool:
+    callbacks = [pool.submit(take_racing_state) for _ in range(2)]
+    check("concurrent callbacks can consume the state only once", sorted(f.result() for f in callbacks), [False, True])
 
 # ---- the one-hour links Instagram fetches clips from
 with ctx.as_user(user.id):
@@ -273,7 +351,7 @@ check("Instagram permission left unticked: says to leave every permission ticked
 accounts.httpx.get = get
 
 # ---- what Meta requires of a live app: the deletion page, and the callbacks that remove a person's account
-import base64, hashlib, hmac as _hmac
+import base64, hmac as _hmac
 def signed(uid, secret):
     payload = base64.urlsafe_b64encode(json.dumps({"user_id": uid, "algorithm": "HMAC-SHA256"}).encode()).rstrip(b"=").decode()
     sig = base64.urlsafe_b64encode(_hmac.new(secret.encode(), payload.encode(), hashlib.sha256).digest()).rstrip(b"=").decode()
