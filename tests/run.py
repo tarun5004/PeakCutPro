@@ -128,13 +128,14 @@ def main() -> int:
                 ("Studio application gates and integration", ["tests/test_editor_integration.py"]),
                 ("Generated-clip Studio owner and media export", ["tests/test_clipstudio.py"]),
                 ("Local source timeline and owned manual cuts", ["tests/test_source_edit.py"]),
+                ("Long source batch exports and publishing queue", ["tests/test_batch.py"]),
                 ("Local live marking, pause and instructions", ["tests/test_live_controls.py"]),
                 ("Adaptive video layouts", ["tests/test_adaptive_layouts.py"]),
                 ("Link preview frames, caches and boundaries", ["tests/test_link_preview.py"]),
                 ("TikTok draft and direct post options", ["tests/test_tiktok_choices.py"])]
         node = shutil.which("node")
         if node:
-            runs.append(("Studio browser state and draft lifecycle (mock DOM)", ["tests/test_editor_ui.cjs"]))
+            runs.append(("Studio browser state and draft lifecycle (mock DOM)", ["tests/test_editor_ui.cjs", "tests/test_batch_ui.cjs"]))
         else:
             print("SKIP Studio JavaScript development checks: install Node.js 18+ to run node --test tests/test_editor_ui.cjs", flush=True)
         for name, args in runs:

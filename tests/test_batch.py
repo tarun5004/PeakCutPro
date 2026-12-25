@@ -1,0 +1,155 @@
+"""Bounded batch tests. Cloud CI can also exercise a real twenty-minute output."""
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import httpx
+from fastapi.testclient import TestClient
+
+sys.path.insert(0, ".")
+ROOT = tempfile.TemporaryDirectory(prefix="pc-batch-test-")
+os.environ.update(PEAKCUT_DATA=ROOT.name, PEAKCUT_STORAGE_FILE=str(Path(ROOT.name) / "storage.json"),
+                  DATABASE_URL="", PEAKCUT_ACCOUNTS="0", PEAKCUT_PUBLIC_URL="http://127.0.0.1:8765",
+                  PEAKCUT_FETCH_MODEL="0", PEAKCUT_UPDATE_CHECK="0", PEAKCUT_AZURE_STORAGE_ACCOUNT="")
+from studio import accounts, batch, brain, ctx, db, jobs, load, media, posting, server, transcribe
+
+
+@unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "FFmpeg and FFprobe are required")
+class BatchTests(unittest.TestCase):
+    def setUp(self):
+        db.init()
+        self.client = TestClient(server.app, base_url="http://127.0.0.1:8765",
+                                 headers={"Origin": "http://127.0.0.1:8765"}, client=("127.0.0.1", 12345))
+        self.addCleanup(self.client.close)
+        self.queue = jobs._FairQueue()
+        queue_patch = patch.object(jobs, "_q", self.queue)
+        queue_patch.start()
+        self.addCleanup(queue_patch.stop)
+        account_patch = patch.object(load, "MIN_FREE_DISK_GB", .1)
+        account_patch.start()
+        self.addCleanup(account_patch.stop)
+
+    def source(self, name, duration, audio=False):
+        path = Path(ROOT.name) / name
+        command = ["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "color=blue:s=32x32:r=1"]
+        if audio:
+            command += ["-f", "lavfi", "-i", "sine=frequency=500:sample_rate=16000"]
+        subprocess.run(command + ["-t", str(duration), "-c:v", "libx264", "-threads", "1", "-preset",
+                                  "ultrafast", "-g", "10", str(path)], check=True, timeout=90)
+        return path
+
+    def import_file(self, path):
+        with patch.object(brain, "require_ai", side_effect=AssertionError("Batch import requires no AI key")):
+            response = self.client.post("/api/upload/start", json={
+                "name": path.name, "size": path.stat().st_size, "purpose": "batch-source"})
+            self.assertEqual(response.status_code, 200, response.text)
+            upload = response.json()
+            with path.open("rb") as stream:
+                for index in range(upload["parts"]):
+                    r = self.client.put(f"/api/upload/{upload['id']}/{index}", content=stream.read(upload["part"]))
+                    self.assertEqual(r.status_code, 200, r.text)
+            response = self.client.post(f"/api/upload/{upload['id']}/finish")
+            self.assertEqual(response.status_code, 200, response.text)
+        job = jobs._jobs[response.json()["id"]]
+        self.addCleanup(jobs._jobs.pop, job["id"], None)
+        self.addCleanup(jobs._by_user[job["user"]].pop, job["id"], None)
+        self.assertEqual(self.queue.get(), ("job", job["id"], None))
+        with ctx.as_user(job["user"]):
+            jobs._run_job(job)
+        self.queue.done()
+        self.assertEqual(job["status"], "done")
+        return job
+
+    def enqueue(self, job, ranges, *, title, captions):
+        body = {"id": title * 32, "ranges": [{"start": a, "end": b} for a, b in ranges],
+                "aspect": "16:9", "captions": captions, "lang": "en"}
+        url = f"/api/jobs/{job['id']}/batch"
+        response = self.client.post(url, json=body)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(self.client.post(url, json=body).json()["clips"], response.json()["clips"])
+        self.assertEqual(self.queue.get(), ("batch-export", job["id"], body["id"]))
+        self.assertTrue(self.queue.exporting_batch)
+        with ctx.as_user(job["user"]):
+            batch.run(job, body["id"])
+        self.queue.done()
+        self.assertFalse(self.queue.exporting_batch)
+        return [c for c in job["clips"] if c["batch_id"] == body["id"]]
+
+    def test_local_three_hour_source_can_seek_and_export_a_late_range(self):
+        job = self.import_file(self.source("three-hours.mp4", 10800))
+        self.assertEqual(job["duration"], 10800)
+        preview = self.client.get(f"/api/jobs/{job['id']}/batch-source", headers={"Range": "bytes=0-31"})
+        self.assertEqual((preview.status_code, len(preview.content)), (206, 32))
+        length = 1200 if os.environ.get("PEAKCUT_TEST_LONG_EXPORT") == "1" else 3
+        with ctx.as_user(job["user"]):
+            _, spans, _ = batch._request(job, {"id": "f" * 32, "ranges": [{"start": 9000, "end": 10200}],
+                                                "aspect": "16:9", "captions": False, "lang": "en"})
+        self.assertEqual(spans, [(9000, 10200)])
+        [clip] = self.enqueue(job, [(9000, 9000 + length)], title="a", captions=False)
+        self.assertEqual(clip["status"], "done", clip.get("error"))
+        probe = media.probe(Path(job["dir"]) / "clips" / clip["file"], require_audio=False)
+        self.assertEqual((probe["width"], probe["height"]), (1280, 720))
+        self.assertAlmostEqual(probe["duration"], length, delta=.5)
+        bid = "c" * 32
+        url = f"/api/jobs/{job['id']}/batch"
+        queued = self.client.post(url, json={"id": bid, "ranges": [{"start": 10, "end": 14}],
+                                            "aspect": "16:9", "captions": False, "lang": "en"})
+        self.assertEqual(queued.status_code, 200, queued.text)
+        stopped = self.client.post(f"{url}/{bid}/stop")
+        self.assertEqual(stopped.status_code, 200, stopped.text)
+        self.assertEqual(job["clips"][-1]["status"], "error")
+        self.assertEqual(self.queue.get(), ("batch-export", job["id"], bid))
+        batch.run(job, bid)
+        self.queue.done()
+        self.assertNotIn("file", job["clips"][-1])
+
+    def test_selected_audio_gets_offset_correct_captions_and_batch_publishing_is_idempotent(self):
+        job = self.import_file(self.source("speech-fixture.mp4", 8, audio=True))
+        with patch.object(transcribe, "model_ready", return_value=True), \
+             patch.object(transcribe, "transcribe", return_value=[{"w": "Fixture", "s": .25, "e": .7}]) as asr:
+            clips = self.enqueue(job, [(1, 4), (4, 7)], title="b", captions=True)
+        self.assertEqual(asr.call_count, 2)
+        self.assertTrue(all(len(call.args[0]) <= 3 * 16000 for call in asr.call_args_list))
+        for clip in clips:
+            self.assertEqual(clip["status"], "done", clip.get("error"))
+            srt = self.client.get(f"/api/jobs/{job['id']}/batch/{clip['id']}/captions")
+            self.assertEqual(srt.status_code, 200)
+            self.assertIn("00:00:00,250 --> 00:00:00,700", srt.text)
+        selection = {"job": job["id"], "clips": [c["id"] for c in clips], "accounts": ["yt"], "authorized": True}
+        with patch.object(accounts, "get", return_value={"id": "yt", "platform": "youtube", "name": "Channel"}), \
+             patch.object(posting, "_posts", []):
+            self.assertEqual(self.client.post("/api/posts/batch", json={**selection, "authorized": False}).status_code, 400)
+            first = self.client.post("/api/posts/batch", json=selection)
+            self.assertEqual(first.status_code, 200, first.text)
+            self.assertEqual(first.json()["queued"], 2)
+            self.assertEqual(self.client.post("/api/posts/batch", json=selection).json()["queued"], 0)
+
+    def test_youtube_resume_streams_only_unaccepted_bytes(self):
+        path = Path(ROOT.name) / "transfer-fixture.bin"
+        path.write_bytes(b"0123456789")
+        seen = []
+
+        def put(url, *, content, headers, timeout):
+            seen.append((headers.get("Content-Range"), content if isinstance(content, bytes) else b"".join(content)))
+            if len(seen) == 1:
+                return httpx.Response(308, headers={"Range": "bytes=0-3"})
+            return httpx.Response(201, json={"id": "fixture"})
+
+        with patch.object(accounts, "_yt_token", return_value="fixture"), patch.object(accounts.httpx, "put", side_effect=put):
+            self.assertEqual(accounts.youtube_upload({}, path, "Fixture", "", [], "private", short=False,
+                session="https://www.googleapis.com/upload/youtube/v3/videos?upload_id=fixture"),
+                ("fixture", "https://www.youtube.com/watch?v=fixture"))
+        self.assertEqual(seen, [("bytes */10", b""), ("bytes 4-9/10", b"456789")])
+
+
+def tearDownModule():
+    db.engine.dispose()
+
+
+if __name__ == "__main__":
+    unittest.main()

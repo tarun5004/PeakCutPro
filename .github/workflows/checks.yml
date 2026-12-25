@@ -17,6 +17,7 @@ jobs:
       PEAKCUT_ASR_URL: ""
       PEAKCUT_FETCH_MODEL: "0"
       PEAKCUT_UPDATE_CHECK: "0"
+      PEAKCUT_TEST_LONG_EXPORT: "1"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
