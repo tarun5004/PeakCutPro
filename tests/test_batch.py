@@ -16,7 +16,7 @@ ROOT = tempfile.TemporaryDirectory(prefix="pc-batch-test-")
 os.environ.update(PEAKCUT_DATA=ROOT.name, PEAKCUT_STORAGE_FILE=str(Path(ROOT.name) / "storage.json"),
                   DATABASE_URL="", PEAKCUT_ACCOUNTS="0", PEAKCUT_PUBLIC_URL="http://127.0.0.1:8765",
                   PEAKCUT_FETCH_MODEL="0", PEAKCUT_UPDATE_CHECK="0", PEAKCUT_AZURE_STORAGE_ACCOUNT="")
-from studio import accounts, batch, brain, ctx, db, jobs, load, media, posting, server, transcribe
+from studio import accounts, batch, brain, ctx, db, jobs, link_preview, load, media, posting, server, transcribe
 
 
 @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "FFmpeg and FFprobe are required")
@@ -151,6 +151,57 @@ class BatchTests(unittest.TestCase):
                 session="https://www.googleapis.com/upload/youtube/v3/videos?upload_id=fixture"),
                 ("fixture", "https://www.youtube.com/watch?v=fixture"))
         self.assertEqual(seen, [("bytes */10", b""), ("bytes 4-9/10", b"456789")])
+
+    def test_link_previews_without_download_and_fetches_only_authorized_ranges(self):
+        sample = self.source("remote-fixture.mp4", 3, audio=True)
+        url = "https://www.youtube.com/watch?v=abcdefghijk"
+        with patch.object(brain, "require_ai", side_effect=AssertionError("Preview needs no AI key")), \
+             patch.object(link_preview, "preview", return_value={"duration": 7200, "frames": []}), \
+             patch.object(media, "download_section", side_effect=AssertionError("Preparing a timeline fetches no video")):
+            result = self.client.post("/api/jobs", json={"purpose": "batch-source", "url": url})
+            self.assertEqual(result.status_code, 200, result.text)
+            jid = result.json()["id"]
+            self.assertEqual(self.client.post("/api/jobs", json={"purpose": "batch-source", "url": url}).json()["id"], jid)
+            job = jobs._jobs[jid]
+            self.addCleanup(jobs._jobs.pop, jid, None)
+            self.addCleanup(jobs._by_user[job["user"]].pop, jid, None)
+            self.assertEqual(self.queue.get(), ("job", jid, None))
+            with ctx.as_user(job["user"]):
+                jobs._run_job(job)
+            self.queue.done()
+        self.assertEqual((job["status"], job["duration"], job["batch_video_id"]), ("done", 7200, "abcdefghijk"))
+
+        def fetch(link, directory, stem, start, end, height, *, exact):
+            self.assertEqual((link, height, exact), (url, 720, True))
+            if start == 6000:
+                raise RuntimeError("ffmpeg exited with code 3436169992")
+            path = directory / (stem + ".mp4")
+            shutil.copyfile(sample, path)
+            return path
+
+        body = {"id": "d" * 32, "ranges": [{"start": 3600, "end": 3603}, {"start": 6000, "end": 6003}],
+                "aspect": "16:9", "captions": True, "lang": "en"}
+        endpoint = f"/api/jobs/{jid}/batch"
+        self.assertEqual(self.client.post(endpoint, json=body).status_code, 400)
+        with patch.object(media, "download_section", side_effect=fetch) as download, \
+             patch.object(transcribe, "model_ready", return_value=True), \
+             patch.object(transcribe, "transcribe", return_value=[{"w": "Fixture", "s": .25, "e": .7}]):
+            result = self.client.post(endpoint, json={**body, "authorized": True})
+            self.assertEqual(result.status_code, 200, result.text)
+            self.assertEqual(self.queue.get(), ("batch-export", jid, body["id"]))
+            with ctx.as_user(job["user"]):
+                batch.run(job, body["id"])
+            self.queue.done()
+        self.assertEqual([call.args[3:5] for call in download.call_args_list], [(3600, 3603), (6000, 6003)])
+        first, second = job["clips"]
+        self.assertEqual(first["status"], "done", first.get("error"))
+        subtitles = self.client.get(f"/api/jobs/{jid}/batch/{first['id']}/captions")
+        self.assertIn("00:00:00,250 --> 00:00:00,700", subtitles.text)
+        self.assertTrue(second["batch_source_refused"])
+        self.assertEqual(second["error"], media.SECTION_REFUSED)
+        public = self.client.get(f"/api/jobs/{jid}").json()
+        self.assertNotIn("batch_piece", public["clips"][0])
+        self.assertEqual(self.client.post(f"{endpoint}/{second['id']}/retry").status_code, 200)
 
 
 def tearDownModule():

@@ -75,10 +75,23 @@ _BOT_CHECK = re.compile(r"not a bot|confirm you.?re not|sign in to confirm(?! yo
 # YouTube can also hand over the page and then refuse the video itself ("unable to download video data:
 # HTTP Error 403: Forbidden"): that is a refusal too, so the next way is tried
 _DATA_REFUSED = re.compile(r"HTTP Error 403|403: Forbidden|ffmpeg exited with code 8", re.I)   # a stretch of a video comes through ffmpeg, which reports the same refusal this way
+_SECTION_FORBIDDEN = re.compile(r"ffmpeg exited with code (?:3436169992|-858797304)\b", re.I)
 
 
 class YouTubeBlocked(RuntimeError):
     pass
+
+
+SECTION_REFUSED = "The video site refused the download. Use a local copy you have permission to edit."
+
+
+class SectionRefused(RuntimeError):
+    pass
+
+
+def section_refused(error):
+    # Windows reports FFmpeg's signed AVERROR_HTTP_FORBIDDEN as an unsigned exit code.
+    return isinstance(error, (YouTubeBlocked, SectionRefused)) or bool(_SECTION_FORBIDDEN.search(str(error)))
 
 
 def is_youtube(url: str) -> bool:
@@ -351,6 +364,7 @@ def download_section(url: str, out_dir: Path, stem: str, start: float, end: floa
     from yt_dlp.utils import download_range_func
     out_dir.mkdir(parents=True, exist_ok=True)
     opts = {"format": _video_format(height), "merge_output_format": "mp4", "outtmpl": str(out_dir / (stem + ".%(ext)s")),
+            "external_downloader_args": {"ffmpeg_i": ["-rw_timeout", "20000000"]},
             "download_ranges": download_range_func(None, [(max(0.0, start), end)])}
     if exact:
         opts["force_keyframes_at_cuts"] = True
@@ -358,7 +372,12 @@ def download_section(url: str, out_dir: Path, stem: str, start: float, end: floa
     def work(x):
         with _ydl({**opts, **x}) as ydl:
             ydl.download([url])
-    _yt(url, work)
+    try:
+        _yt(url, work)
+    except Exception as error:
+        if section_refused(error):
+            raise SectionRefused(SECTION_REFUSED) from None
+        raise
     return _biggest(out_dir, stem)
 
 

@@ -186,7 +186,7 @@ def public(job) -> dict:
     """What the browser may see: no server paths, no owner id."""
     out = {k: v for k, v in job.items() if k not in HIDDEN}
     out["source"] = {k: v for k, v in job["source"].items() if k != "path"}
-    out["clips"] = [{k: v for k, v in c.items() if k not in ("src", "fixed_words", "fixed_for", "heard", "trans_words", "trans_for")}
+    out["clips"] = [{k: v for k, v in c.items() if k not in ("src", "fixed_words", "fixed_for", "heard", "trans_words", "trans_for", "batch_piece")}
                     for c in job["clips"] if c.get("status") != "dropped"]
     for clip in out["clips"]:
         for private in ("studio_pending", "studio_assets", "studio_cam", "studio_layer_error"):
@@ -318,6 +318,8 @@ def _load_file(f: Path, uid: str):
         c.setdefault("captions", job["options"]["captions"])
         if c.get("src"):
             c["src"] = _remap(c["src"], f.parent / "clips")
+        if c.get("batch_piece"):
+            c["batch_piece"] = _remap(c["batch_piece"], f.parent / "clips")
         if c.get("studio_pending"):
             c["studio_pending"].pop("active", None)
             c["status"] = "rendering" if c["studio_pending"]["kind"] == "export" else "done"

@@ -1010,6 +1010,7 @@ def create_from_link(body: dict = Body(...)):
     if not media.site_allowed(url):
         raise HTTPException(400, "Paste a full link to a YouTube, Twitch or Kick video.")
     seen = media._PREVIEWS.get(url)
+    for_batch = body.get("purpose") == "batch-source"
     # even while YouTube is refusing us the video is queued: if it can't be fetched, its row offers the one-click
     # download and upload instead of an error
     creator = str(body.get("creator") or "") or None
@@ -1017,13 +1018,22 @@ def create_from_link(body: dict = Body(...)):
         raise HTTPException(404, "No such streamer")
     try:
         source = {"type": "url", "url": url, "name": url}
-        if "manual_range" in body:
+        if for_batch:
+            if "manual_range" in body or (seen and seen.get("is_live")):
+                raise ValueError("Choose a recorded video before selecting ranges.")
+            source["batch_source"] = True
+        elif "manual_range" in body:
             if seen and seen.get("is_live"):
                 raise ValueError("Choose a recorded video for a manual cut.")
             source["manual_range"] = source_edit.link_range(body["manual_range"])
         else:
             _need_ai()
         with _create_lock:
+            if for_batch:
+                existing = next((j for j in jobs.list_jobs() if j["source"] == source and j["creator"] == creator
+                                 and j["status"] in ("queued", "running", "done") and not j.get("video_deleted")), None)
+                if existing:
+                    return jobs.public(existing)
             _job_slots()
             job = jobs.create(source, body.get("options") or {}, enqueue=False, creator=creator)
     except (ValueError, TypeError) as e:

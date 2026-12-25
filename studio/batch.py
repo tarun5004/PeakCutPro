@@ -1,6 +1,7 @@
-"""Import a local source once and export manually selected ranges one at a time."""
+"""Prepare a local or linked source and export manually selected ranges one at a time."""
 import json
 import logging
+import math
 from pathlib import Path
 import re
 import shutil
@@ -11,7 +12,7 @@ import time
 from fastapi import APIRouter, Body
 from fastapi.responses import FileResponse
 
-from . import auth, ctx, editor, editor_render, fetch_model, jobs, load, media, safe, source_edit, transcribe
+from . import auth, ctx, editor, editor_render, fetch_model, jobs, link_preview, media, safe, source_edit, transcribe
 from .clipstudio_jobs import StorageFull, _check_free
 
 router = APIRouter()
@@ -23,21 +24,44 @@ _ID = re.compile(r"[a-f0-9]{32}")
 log = logging.getLogger(__name__)
 
 
+def _linked(job):
+    return job["source"].get("type") == "url" and job["source"].get("batch_source")
+
+
 def prepare(job):
     jobs._check_cancel(job)
     jobs._set(job, status="running", stage="Reading source video", progress=.1, error=None)
+    job.pop("resume", None)
+    if _linked(job):
+        url = job["source"]["url"]
+        vid = link_preview.video_id(url)
+        duration = (link_preview.preview(url).get("duration") or 0) if vid else 0
+        title, uploader = job["title"], job["uploader"]
+        if not duration:
+            info = media.info(url)
+            if info["kind"] != "video" or info["is_live"]:
+                raise ValueError("Choose a single recorded video for Batch Studio.")
+            duration, title, uploader = info["duration"], info["title"] or title, info["uploader"]
+        if not math.isfinite(duration) or not 3 <= duration <= MAX_SOURCE_SECONDS:
+            raise ValueError("Choose a recorded video from 3 seconds to 3 hours long.")
+        jobs._check_cancel(job)
+        jobs._set(job, status="done", stage="Ready for batch editing", progress=1, duration=duration,
+                  title=title, uploader=uploader, batch_video_id=vid)
+        return
     source = source_edit.whole_source(job)
     if source is None:
         raise ValueError("The uploaded source video is missing.")
     info = editor.probe_media(source, "video", max_duration=MAX_SOURCE_SECONDS)
-    job.pop("resume", None)
     jobs._set(job, status="done", stage="Ready for batch editing", progress=1, source_path=str(source),
               duration=info["duration"], width=info["width"], height=info["height"], batch_audio=info["has_audio"])
 
 
 def _request(job, body):
-    if set(body) != {"id", "ranges", "aspect", "captions", "lang"}:
+    required = {"id", "ranges", "aspect", "captions", "lang"}
+    if not required <= set(body) or set(body) - required - {"authorized"}:
         raise ValueError("Choose ranges and export options.")
+    if _linked(job) and body.get("authorized") is not True:
+        raise ValueError("Confirm you have permission to edit this linked video.")
     bid, ranges, aspect, captions, lang = (body[k] for k in ("id", "ranges", "aspect", "captions", "lang"))
     if not isinstance(bid, str) or not _ID.fullmatch(bid):
         raise ValueError("Invalid batch request ID.")
@@ -58,6 +82,7 @@ def _request(job, body):
 def submit(job, body):
     bid, selected, options = _request(job, body)
     source = source_edit.whole_source(job)
+    linked = _linked(job)
     has_audio = job.get("batch_audio")
     if has_audio is None and source is not None:
         has_audio = editor.probe_media(source, "video", max_duration=MAX_SOURCE_SECONDS)["has_audio"]
@@ -67,12 +92,12 @@ def submit(job, body):
             if [(c["start"], c["end"]) for c in existing] != selected or existing[0]["batch_options"] != options:
                 raise source_edit.Busy("This batch request was already used for another selection.")
             return existing
-        if job["status"] != "done" or source is None or source_edit.whole_source(job) != source:
+        if job["status"] != "done" or (not linked and (source is None or source_edit.whole_source(job) != source)):
             raise source_edit.Busy("Wait for the source to be ready, or import it again.")
         if any(c.get("batch_id") and c["status"] in ("queued", "rendering") for other in jobs.list_jobs()
                for c in other["clips"]):
             raise source_edit.Busy("Your current batch is still running.")
-        if options["captions"] and has_audio and not transcribe.model_ready(options["lang"]):
+        if options["captions"] and (linked or has_audio) and not transcribe.model_ready(options["lang"]):
             raise ValueError("Install the selected speech model in Settings, then retry.")
         job["batch_audio"] = has_audio
         original_count = len(job["clips"])
@@ -103,12 +128,11 @@ class _Stop:
         return self.is_set()
 
 
-def _words(source, clip, work, progress, stop):
+def _words(source, clip, work, progress, stop, start):
     """Decode one selected span to disk and recognize at most a minute of samples at once."""
     import soundfile
 
-    start, end = clip["start"], clip["end"]
-    duration = end - start
+    duration = clip["end"] - clip["start"]
     lang = clip["batch_options"]["lang"]
     audio = work / "caption.wav"
     editor_render._run(
@@ -131,9 +155,9 @@ def _words(source, clip, work, progress, stop):
     return result
 
 
-def _write_clip(job, clip, source, progress, stop):
-    start, end = clip["start"], clip["end"]
-    duration = end - start
+def _write_clip(job, clip, source, progress, stop, *, offset=0, has_audio=None):
+    start = clip["start"] - offset
+    duration = clip["end"] - clip["start"]
     directory = Path(job["dir"]) / "clips"
     directory.mkdir(exist_ok=True)
     _check_free(job, max(16 * 1024**2, int(duration * 1_000_000)))
@@ -143,12 +167,12 @@ def _write_clip(job, clip, source, progress, stop):
          tempfile.TemporaryDirectory(prefix=".batch-", dir=directory) as stage:
         work, output = Path(scratch), Path(stage)
         cache = directory / f"{name}.batch-words.json"
-        if options["captions"] and job.get("batch_audio"):
+        if options["captions"] and (job.get("batch_audio") if has_audio is None else has_audio):
             if cache.is_file():
                 words = json.loads(cache.read_text(encoding="utf-8"))
             else:
                 progress("Generating captions", .05)
-                words = _words(source, clip, work, progress, stop)
+                words = _words(source, clip, work, progress, stop, start)
                 checkpoint = output / "words.json"
                 checkpoint.write_text(json.dumps(words, ensure_ascii=False), encoding="utf-8")
                 checkpoint.replace(cache)
@@ -195,8 +219,31 @@ def run(job, bid):
             if clip["status"] == "queued":
                 _export(job, clip)
     finally:
-        if ready and job.get("batch_audio") and ready[0]["batch_options"]["captions"]:
+        if ready and (job.get("batch_audio") or _linked(job)) and ready[0]["batch_options"]["captions"]:
             transcribe.unload(ready[0]["batch_options"]["lang"])
+
+
+def _linked_piece(job, clip, progress, stop):
+    start, end = clip["start"], clip["end"]
+    existing = source_edit._inside(job, clip.get("batch_piece"), media_only=True)
+    if existing:
+        return existing, clip["batch_piece_audio"]
+    editor_render._check(stop)
+    progress("Downloading selected range", .02)
+    _check_free(job, max(16 * 1024**2, int((end - start) * 2_000_000)))
+    directory = Path(job["dir"]) / "clips"
+    directory.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".batch-source-", dir=directory) as temporary:
+        part = media.download_section(job["source"]["url"], Path(temporary), "source", start, end, 720, exact=True)
+        editor_render._check(stop)
+        info = editor.probe_media(part, "video", max_duration=MAX_CLIP_SECONDS + 2)
+        if abs(info["duration"] - (end - start)) > .5:
+            raise ValueError("The site sent an incomplete range. Retry or use a local copy.")
+        path = directory / f"{clip['id']}.batch-source{part.suffix.lower()}"
+        part.replace(path)
+    clip.update(batch_piece=str(path), batch_piece_audio=info["has_audio"])
+    jobs.save(job)
+    return path, info["has_audio"]
 
 
 def _export(job, clip):
@@ -215,16 +262,25 @@ def _export(job, clip):
         if clip["status"] != "queued":
             return
         clip.update(status="rendering", error=None, prog={})
+        clip.pop("batch_source_refused", None)
         jobs.save(job)
     try:
         source = source_edit.whole_source(job)
-        if not source:
+        stop = _Stop(clip)
+        if source:
+            out = _write_clip(job, clip, source, progress, stop)
+        elif _linked(job):
+            source, has_audio = _linked_piece(job, clip, progress, stop)
+            out = _write_clip(job, clip, source, progress, stop, offset=clip["start"], has_audio=has_audio)
+        else:
             raise FileNotFoundError("The source video is missing.")
-        clip.update(_write_clip(job, clip, source, progress, _Stop(clip)), status="done", version=1, made_at=time.time())
+        clip.update(out, status="done", version=1, made_at=time.time())
     except editor_render.Cancelled:
         clip.update(status="error", error="Batch stopped. Retry to export this clip.")
     except (OSError, RuntimeError, ValueError, TypeError, StorageFull, subprocess.SubprocessError) as error:
-        clip.update(status="error", error=safe.friendly(error, 300))
+        denied = media.section_refused(error)
+        clip.update(status="error", batch_source_refused=denied,
+                    error=media.SECTION_REFUSED if denied else safe.friendly(error, 300))
     except Exception:
         log.exception("Unexpected batch export error")
         clip.update(status="error", error="The export stopped unexpectedly. Retry this range.")
@@ -263,7 +319,7 @@ def retry(jid: str, cid: str):
                 raise FileNotFoundError()
             if clip["status"] != "error" or source_edit.busy(uid=job["user"]):
                 raise source_edit.Busy("Wait for the active export before retrying a failed clip.")
-            if source_edit.whole_source(job) is None:
+            if not _linked(job) and source_edit.whole_source(job) is None:
                 raise FileNotFoundError()
             clip.update(status="queued", error=None)
             clip.pop("batch_cancelled", None)
