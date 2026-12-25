@@ -75,11 +75,11 @@ def _add_asset(job, clip, name, data, hide_after=False):
 
 
 @router.post(STUDIO + "/layers")
-def layers(jid: str, cid: str):
+def layers(jid: str, cid: str, retry: bool = False):
     with _errors():
         _throttle("layers", 150)
         job, clip = work.find(jid, cid)
-        return work.layers(job, clip)
+        return work.layers(job, clip, retry=retry)
 
 
 @router.post(STUDIO)

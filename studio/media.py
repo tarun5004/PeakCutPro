@@ -379,14 +379,14 @@ LOCAL_MEDIA_INPUT = ["-protocol_whitelist", "file,pipe", "-format_whitelist",
                      "mov,matroska,webm,avi,mpegts,mpeg,ogg,aac,mp3,wav,flac,flv"]
 
 
-def probe(path: Path) -> dict:
+def probe(path: Path, *, require_audio=True) -> dict:
     out = run(["ffprobe", "-v", "error", *LOCAL_MEDIA_INPUT, "-print_format", "json", "-show_format",
                "-show_streams", str(Path(path).resolve())], timeout=40)
     data = json.loads(out)
     v = next((s for s in data["streams"] if s["codec_type"] == "video"), None)
     if not v:
         raise RuntimeError("This file has no video track.")
-    if not any(s["codec_type"] == "audio" for s in data["streams"]):
+    if require_audio and not any(s["codec_type"] == "audio" for s in data["streams"]):
         raise RuntimeError("This file has no audio track, so there is nothing to transcribe.")
     w, h = int(v["width"]), int(v["height"])
     if w * h > 3840 * 2160 or w < 16 or h < 16:

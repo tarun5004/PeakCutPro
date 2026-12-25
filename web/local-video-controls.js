@@ -138,14 +138,17 @@ function editLiveInstructions(job) {
 
 async function previewLinkFrames(link) {
   const dlg = $("#formdlg");
+  const composer = att();
   dlg.innerHTML = `<form class="dlg">
-    <h2>Preview video</h2><p class="help">${esc(link.info?.title || "Video link")}</p>
+    <h2>Select a video range</h2><p class="help">${esc(link.info?.title || "Video link")}</p>
     <div class="link-frame-list"></div><p class="help" data-preview-status role="status">Getting preview frames…</p>
     <div class="fields">
-      <label class="f">Start (seconds)<input name="start" type="number" min="0" step="any" value="0" required></label>
-      <label class="f">End (seconds)<input name="end" type="number" min="0" step="any" required></label>
+      <label class="f">Start<input name="start" placeholder="0:00" maxlength="14" required></label>
+      <label class="f">End<input name="end" placeholder="0:30" maxlength="14" required></label>
     </div>
-    <div class="dlg-foot"><button type="button" class="btn" data-cancel>Cancel</button><button type="submit" class="btn primary">Use range</button></div>
+    <p class="help">Use seconds or mm:ss. A manual cut makes one clip from the exact range.</p>
+    <p class="help" data-range-error role="alert"></p>
+    <div class="dlg-foot"><button type="button" class="btn" data-cancel>Cancel</button><button type="submit" class="btn" value="ai">Use range for AI</button><button type="submit" class="btn primary" value="manual">Cut this part</button></div>
   </form>`;
   const form = $("form", dlg);
   const status = $("[data-preview-status]", form);
@@ -156,23 +159,63 @@ async function previewLinkFrames(link) {
   end.value = link.range?.range_end ?? Math.min(duration || 30, 30);
   $("[data-cancel]", form).onclick = () => dlg.close();
   dlg.showModal();
-  form.onsubmit = event => {
+  const error = $("[data-range-error]", form);
+  const parseTime = value => {
+    const text = value.trim();
+    if (!/^\d+(?::[0-5]?\d){0,2}(?:\.\d{1,2})?$/.test(text)) return NaN;
+    return text.split(":").reduce((seconds, part) => seconds * 60 + Number(part), 0);
+  };
+  form.onsubmit = async event => {
     event.preventDefault();
-    const a = Number(start.value), b = Number(end.value);
-    if (b <= a || (duration && b > duration)) {
-      status.textContent = "Choose an end after the start and within the video's duration.";
+    const a = parseTime(start.value), b = parseTime(end.value);
+    if (!Number.isFinite(a) || !Number.isFinite(b) || b <= a || (duration && b > duration + .01)) {
+      error.textContent = "Choose valid start and end times within the video.";
       return;
     }
-    link.range = {range_start: a, range_end: b};
-    dlg.close();
+    if (event.submitter?.value === "ai") {
+      link.range = {range_start: a, range_end: b};
+      dlg.close();
+      drawAtt();
+      toast("Range selected for AI clipping.", "ok");
+      return;
+    }
+    if (b - a < 3 - .0001 || b - a > 180 + .0001) {
+      error.textContent = "Choose a clip from 3 seconds to 3 minutes long.";
+      return;
+    }
+    if (composer.busy || link.sending) return;
+    link.sending = true;
+    composer.busy = true;
     drawAtt();
-    toast("Video range selected.", "ok");
+    const buttons = [...form.querySelectorAll("button[type=submit]")];
+    buttons.forEach(button => { button.disabled = true; });
+    error.textContent = "";
+    try {
+      const job = await send("/api/jobs", {url: link.url, creator: targetCreator(),
+        options: {template: $("#o_tpl")?.value || "", hook_text: $("#o_hook")?.value || ""},
+        manual_range: {start: a, end: b}});
+      composer.links = composer.links.filter(item => item !== link);
+      if (!jobOf(job.id)) S.jobs.unshift(job);
+      if (form.isConnected && dlg.open) dlg.close();
+      if (S.view === "overview") go("library");
+      drawAtt();
+      render();
+      toast("Manual cut queued.", "ok");
+      tick();
+    } catch (failure) {
+      error.textContent = failure.message;
+    } finally {
+      link.sending = false;
+      composer.busy = false;
+      buttons.forEach(button => { button.disabled = false; });
+      drawAtt();
+    }
   };
   try {
     const data = await api("/api/preview/frames?" + new URLSearchParams({url: link.url}));
     if (!form.isConnected || !dlg.open) return;
     duration = Number(data.duration) || duration;
-    if (duration && Number(end.value) > duration) end.value = duration;
+    if (duration && !link.range && end.value === "30" && duration < 30) end.value = Math.floor(duration * 100) / 100;
     const strip = $(".link-frame-list", form);
     (data.frames || []).slice(0, 12).forEach((src, index, list) => {
       if (!/^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(src)) return;
@@ -186,7 +229,7 @@ async function previewLinkFrames(link) {
       button.append(preview, document.createTextNode(fmtLen(time)));
       button.onclick = () => {
         start.value = Math.round(time * 10) / 10;
-        end.value = Math.min(duration || time + 30, Math.round((time + 30) * 10) / 10);
+        end.value = Math.floor(Math.min(duration || time + 30, time + 30) * 100) / 100;
         status.textContent = "";
       };
       strip.append(button);

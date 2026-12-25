@@ -154,12 +154,12 @@ def draw_layer(job, clip, cam=None):
     plain = {**look, "cap": {**look["cap"], "show": False}, "hook": {**look["hook"], "show": False}}
     local = dict(clip, start=max(0, clip["start"] - offset), end=clip["end"] - offset,
                  hook="", look=plain, title="", description="")
-    info = media.probe(src)
+    info = media.probe(src, require_audio=False)
     directory = Path(job["dir"]) / "clips"
     filename = f"{clip['id']}-raw.mp4"
     with tempfile.TemporaryDirectory(prefix=".studio-layer-", dir=directory) as stage:
         out = render.render_clip(src, Path(stage), "layer", local, [], info["width"], info["height"],
-                                 extras={"studio_layer": True, "cam": look.get("cam_src") or cam or clip.get("studio_cam")})
+                                 extras={"cam": look.get("cam_src") or cam or clip.get("studio_cam")}, layer_only=True)
         (Path(stage) / out["file"]).replace(directory / filename)
         preview = Path(stage) / "source.jpg"
         try:
@@ -189,6 +189,13 @@ def source_image(job, clip):
     return frame
 
 
+def enqueue(job, clip):
+    if clip["studio_pending"]["kind"] == "layer":
+        jobs._q.put(("clip-layer", job["id"], clip["id"]))
+    else:
+        jobs._q.put(("clip-studio", job["id"], clip["id"]), user=job["user"])
+
+
 def _queue(job, clip, intent):
     all_pending = [j["user"] for j in jobs.all_jobs() for c in j["clips"] if c.get("studio_pending")]
     if len(all_pending) >= MAX_ACTIVE or all_pending.count(job["user"]) >= MAX_OWNER_ACTIVE:
@@ -204,14 +211,14 @@ def _queue(job, clip, intent):
         clip.clear()
         clip.update(snapshot)
         raise
-    jobs._q.put(("clip-studio", job["id"], clip["id"]), user=job["user"])
+    enqueue(job, clip)
 
 
-def layers(job, clip):
+def layers(job, clip, retry=False):
     with jobs._lock:
         pending = clip.get("studio_pending") or {}
         if pending.get("kind") == "layer":
-            return {"state": "making", "p": 0.15 if pending["attempts"] else 0.02, "step": "Drawing the video"}
+            return {"state": "making", "step": "Drawing the editable layer" if pending.get("active") else "Waiting for the Studio worker"}
         if clip.get("status") != "done":
             return {"state": "no"}
         if _ready(job, clip):
@@ -228,13 +235,15 @@ def layers(job, clip):
                 result["cap_places"] = layer["cap_places"]
             return result
         failure = clip.get("studio_layer_error") or {}
-        if (failure.get("key") == _layer_key(clip) and time.time() - failure["at"] < 30) or source(job, clip)[0] is None:
+        if source(job, clip)[0] is None:
             return {"state": "no"}
+        if not retry and failure.get("key") == _layer_key(clip):
+            return {"state": "no", "error": clip.get("studio_error") or "The editable layer could not be made."}
         try:
             _queue(job, clip, {"kind": "layer"})
         except Busy:
-            return {"state": "making", "p": 0.02, "step": "Waiting for a free Studio slot"}
-        return {"state": "making", "p": 0.02, "step": "Drawing the video"}
+            return {"state": "making", "step": "Waiting for a free Studio slot"}
+        return {"state": "making", "step": "Waiting for the Studio worker"}
 
 
 def _edited_look(clip, raw):
@@ -329,6 +338,7 @@ def run(job, clip):
         original_song = (clip.get("studio") or {}).get("music_file")
         snapshot = copy.deepcopy(clip)
         intent["attempts"] += 1
+        intent["active"] = True
     try:
         jobs.save(job)
         if intent["attempts"] > MAX_ATTEMPTS:

@@ -18,15 +18,16 @@ os.environ.update(PEAKCUT_DATA=DATA.name, DATABASE_URL="", PEAKCUT_ACCOUNTS="1",
 
 from fastapi.testclient import TestClient
 from PIL import Image
-from studio import auth, clipstudio, clipstudio_jobs, config, ctx, db, jobs, load, media, server, templates
+from studio import auth, brain, clipstudio, clipstudio_jobs, config, ctx, db, jobs, load, media, server, templates
 
 
 @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "Requires FFmpeg and FFprobe")
 class GeneratedClipStudioTests(unittest.TestCase):
     def setUp(self):
         db.init()
-        owner, _ = auth._create("generated-clip-owner@example.test", "Owner", google_sub="clipstudio-owner")
-        stranger, _ = auth._create("generated-clip-stranger@example.test", "Stranger", google_sub="clipstudio-stranger")
+        tag = self._testMethodName.split("_")[1]
+        owner, _ = auth._create(f"{tag}-clip-owner@example.test", "Owner", google_sub=f"{tag}-owner")
+        stranger, _ = auth._create(f"{tag}-clip-stranger@example.test", "Stranger", google_sub=f"{tag}-stranger")
         origin = config.PUBLIC_URL
         self.client = TestClient(server.app, base_url=origin, headers={"Origin": origin}, client=("127.0.0.1", 50000))
         self.addCleanup(self.client.close)
@@ -63,25 +64,68 @@ class GeneratedClipStudioTests(unittest.TestCase):
         return response.json()
 
     def _take_pending(self):
-        with jobs._q.cv:
-            self.assertTrue(jobs._q.lines.get(self.user), "The Studio intent never reached the worker queue")
-        self.assertEqual(jobs._q.get(), ("clip-studio", self.jid, "clip01"))
+        queue = jobs._q
+        if self.job["clips"][0]["studio_pending"]["kind"] == "layer":
+            self.assertIn(("clip-layer", self.jid, "clip01"), queue.quick)
+            self.assertEqual(queue.get(quick_only=True), ("clip-layer", self.jid, "clip01"))
+            return False
+        self.assertTrue(queue.lines.get(self.user), "The Studio intent never reached the worker queue")
+        self.assertEqual(queue.get(), ("clip-studio", self.jid, "clip01"))
+        return True
 
     def process(self):
-        self._take_pending()
+        counted = self._take_pending()
         try:
             with ctx.as_user(self.user):
                 clipstudio_jobs.run(self.job, self.job["clips"][0])
         finally:
-            jobs._q.done()
+            if counted:
+                jobs._q.done()
         self.assertNotIn("studio_error", self.job["clips"][0], self.job["clips"][0].get("studio_error"))
+
+    def test_manual_link_renders_only_the_selected_range_without_ai(self):
+        url = "https://www.youtube.com/watch?v=manual-test"
+        payload = {"url": url, "manual_range": {"start": .5, "end": 3.5}, "options": {"layout": "fit"}}
+
+        def download_section(url, directory, stem, start, end, height, *, exact):
+            self.assertEqual((start, end, exact), (.5, 3.5, True))
+            output = directory / (stem + ".mp4")
+            subprocess.run(["ffmpeg", "-y", "-v", "error", "-ss", "0.5", "-i", str(self.source),
+                            "-t", "3", "-an", "-c:v", "libx264", str(output)], check=True, timeout=30)
+            return output
+
+        with patch.object(brain, "require_ai", side_effect=AssertionError("Manual cuts do not need AI")), \
+             patch.object(media, "info", return_value={"kind": "video", "is_live": False, "duration": 4,
+                                                       "title": "Example", "uploader": ""}), \
+             patch.object(media, "download_section", side_effect=download_section) as download, \
+             patch.object(load, "MIN_FREE_DISK_GB", .1):
+            bad = self.client.post("/api/jobs", headers=self.owner, json={**payload, "manual_range": {"start": 3.5, "end": .5}})
+            self.assertEqual(bad.status_code, 400, bad.text)
+            response = self.client.post("/api/jobs", headers=self.owner, json=payload)
+            self.assertEqual(response.status_code, 200, response.text)
+            jid = response.json()["id"]
+            with ctx.as_user(self.user):
+                job = jobs.get(jid)
+                self.assertEqual(jobs._q.get(), ("job", jid, None))
+                try:
+                    jobs._run_job(job)
+                finally:
+                    jobs._q.done()
+            self.assertEqual(job["status"], "done")
+            self.assertEqual(len(job["clips"]), 1)
+            clip = job["clips"][0]
+            self.assertEqual((clip["start"], clip["end"], clip["status"]), (.5, 3.5, "done"))
+            self.assertFalse(clip["captions"])
+            out = Path(job["dir"]) / "clips" / clip["file"]
+            self.assertAlmostEqual(media.probe(out, require_audio=False)["duration"], 3, delta=.12)
+            download.assert_called_once()
 
     def test_edit_uses_owner_layers_and_real_audio_video_export(self):
         other = self.client.post(self.url + "/layers", headers=self.stranger)
         self.assertEqual(other.status_code, 404, other.text)
         late = self.client.post(self.url + "/after", headers=self.stranger, json={"job": self.jid, "clip": "clip02"})
         self.assertEqual(late.status_code, 404, late.text)
-        self.assertEqual(self.reply("/layers")["state"], "making")
+        self.assertEqual(self.reply("/layers"), {"state": "making", "step": "Waiting for the Studio worker"})
         self.assertTrue(clipstudio_jobs.busy(self.user))
         self.assertEqual(self.reply("/layers")["state"], "making")
         with patch.object(load, "MIN_FREE_DISK_GB", .1):

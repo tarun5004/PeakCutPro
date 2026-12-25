@@ -314,6 +314,7 @@ def _load_file(f: Path, uid: str):
         if c.get("src"):
             c["src"] = _remap(c["src"], f.parent / "clips")
         if c.get("studio_pending"):
+            c["studio_pending"].pop("active", None)
             c["status"] = "rendering" if c["studio_pending"]["kind"] == "export" else "done"
             continue
         if c.get("status") in ("rendering", "queued"):
@@ -405,7 +406,7 @@ def create(source: dict, options: dict, enqueue=True, creator=None, kind="video"
     picked = clean_options(options)
     opts = {**base, **picked}
     from . import processing_options
-    speech_snapshot = processing_options.snapshot(opts)
+    speech_snapshot = None if source.get("manual_range") else processing_options.snapshot(opts)
     # the look of its clips: the template picked for this video, else the streamer's, else the account's default
     chosen = opts.get("template")
     if chosen == "auto":
@@ -1425,6 +1426,9 @@ def _analysis_provider():
 
 
 def _run_job(job):
+    if job["source"].get("manual_range"):
+        from . import source_edit
+        return source_edit.render_link(job)
     from concurrent.futures import ThreadPoolExecutor
     d = Path(job["dir"])
     o = job["options"]
@@ -1860,7 +1864,7 @@ def _worker(quick_only=False):
                     clip = next((c for c in job["clips"] if c["id"] == cid), None)
                     if clip is not None:
                         source_edit.render_manual(job, clip)
-            elif kind == "clip-studio":
+            elif kind in ("clip-studio", "clip-layer"):
                 from . import clipstudio_jobs
                 clip = next((c for c in job["clips"] if c["id"] == cid), None)
                 if clip is not None:
@@ -1911,7 +1915,8 @@ def _pick_up_after_restart():
             _q.put(("source-edit", j["id"], None), user=j["user"])
         for clip in j["clips"]:
             if clip.get("studio_pending"):
-                _q.put(("clip-studio", j["id"], clip["id"]), user=j["user"])
+                from . import clipstudio_jobs
+                clipstudio_jobs.enqueue(j, clip)
         hands = {clip["id"] for clip in j["clips"] if clip.get("hand")}
         for cid in j.pop("remake", []):
             if cid in hands:

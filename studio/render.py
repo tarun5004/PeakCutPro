@@ -891,10 +891,12 @@ _qsv_ok = None
 RENDER_SECONDS = 600      # one clip's video encode; far beyond normal, so a frozen encoder is stopped, not waited on
 
 
-def render_clip(src: Path, out_dir: Path, name: str, clip: dict, words: list, src_w: int, src_h: int, extras: dict = None) -> dict:
+def render_clip(src: Path, out_dir: Path, name: str, clip: dict, words: list, src_w: int, src_h: int, extras: dict = None,
+                *, layer_only=False) -> dict:
     """Writes <name>.mp4, <name>.jpg and <name>.ass into out_dir. Returns file names.
     extras: what the creator's campaign puts on every clip: {"logo": {"path", "pos", "size"}, "note": "a fixed line",
-    "cam": where the streamer's cam was found in the source (shares of its frame)}."""
+    "cam": where the streamer's cam was found in the source (shares of its frame)}.
+    With layer_only, write just the editable audio/video and return its caption geometry."""
     extras = extras or {}
     out_dir.mkdir(parents=True, exist_ok=True)
     start, end = clip["start"], clip["end"]
@@ -954,8 +956,8 @@ def render_clip(src: Path, out_dir: Path, name: str, clip: dict, words: list, sr
         # The title and description are also written into the file itself, for any place that reads them from it.
         meta = {"title": clip.get("title") or "", "description": clip.get("description") or "", "comment": clip.get("description") or ""}
         got = _render_in(work, src, out_dir, name, start, end, layout, fg_h, ass, look, cam, crop, face, info, extras, meta,
-                         picture=picture)
-        if extras.get("studio_layer"):
+                         picture=picture, layer_only=layer_only)
+        if layer_only or extras.get("studio_layer"):
             got.update(hook_y=hook_y, cap_y=cap_y)
             if places:
                 got["cap_places"] = places
@@ -965,13 +967,14 @@ def render_clip(src: Path, out_dir: Path, name: str, clip: dict, words: list, sr
 
 
 def _render_in(work: Path, src: Path, out_dir: Path, name: str, start, end, layout, fg_h, ass: str, look, cam, crop, face,
-               info, extras, meta, picture="") -> dict:
+               info, extras, meta, picture="", *, layer_only=False) -> dict:
     global _qsv_ok
-    (work / f"{name}.ass").write_text(ass, encoding="utf-8")
-    (work / "f").mkdir()
-    for f in config.FONTS_DIR.glob("*.ttf"):
-        shutil.copyfile(f, work / "f" / f.name)
-    more, last, n, frame = [], "v1", 1, {}
+    if not layer_only:
+        (work / f"{name}.ass").write_text(ass, encoding="utf-8")
+        (work / "f").mkdir()
+        for f in config.FONTS_DIR.glob("*.ttf"):
+            shutil.copyfile(f, work / "f" / f.name)
+    more, last, n, frame = [], "v0" if layer_only else "v1", 1, {}
     if cam:                                              # the cam's rounded corners and border: pictures, as inputs
         for k, f in cam_frame(cam, look.get("cam_style"), work, name).items():
             more += ["-loop", "1", "-i", f.name]
@@ -983,7 +986,8 @@ def _render_in(work: Path, src: Path, out_dir: Path, name: str, start, end, layo
         fc = cam_filter(cam, layout, fg_h, crop, frame)
     else:
         fc = _filter(layout, fg_h, face).replace("[0:v]", "[0:v]" + crop, 1)
-    fc += f"[v0]ass={name}.ass:fontsdir=f[v1]"
+    if not layer_only:
+        fc += f"[v0]ass={name}.ass:fontsdir=f[v1]"
     logo = extras.get("logo")
     if logo and Path(logo.get("path", "")).is_file():
         args, scale, at = _logo(logo, n)
@@ -998,8 +1002,8 @@ def _render_in(work: Path, src: Path, out_dir: Path, name: str, start, end, layo
             fc += (f";[{n}:v]format=rgba,fade=t=in:st={appear:.3f}:d={rise:.3f}:alpha=1[e{i}];"
                    f"[{last}][e{i}]overlay={e['x']}:{e['y']}:shortest=1[ve{i}]")
             last, n = f"ve{i}", n + 1
-    base = ["ffmpeg", "-y", "-v", "error", "-ss", f"{start:.2f}", "-t", f"{end - start:.2f}", "-i", str(src), *more,
-            "-filter_complex", fc, "-map", f"[{last}]", "-map", "0:a:0", "-af", "loudnorm=I=-14:TP=-1.5:LRA=11",
+    base = ["ffmpeg", "-y", "-v", "error", "-nostdin", "-ss", f"{start:.2f}", "-t", f"{end - start:.2f}", "-i", str(src), *more,
+            "-filter_complex", fc.rstrip(";"), "-map", f"[{last}]", "-map", "0:a:0?", "-af", "loudnorm=I=-14:TP=-1.5:LRA=11",
             "-c:a", "aac", "-b:a", "160k", "-ar", "48000"]
     for k, v in (meta or {}).items():
         if v:
@@ -1010,9 +1014,10 @@ def _render_in(work: Path, src: Path, out_dir: Path, name: str, start, end, layo
         encoders.append(("qsv", ["nv12", "-c:v", "h264_qsv", "-global_quality", "23", "-preset", "fast"]))
     encoders.append(("x264", ["yuv420p", "-c:v", "libx264", "-crf", "21", "-preset", "veryfast"]))
     err, ok = None, False
+    timeout = min(RENDER_SECONDS, 90 + 3 * (end - start)) if layer_only else RENDER_SECONDS
     for label, enc in encoders:
         p = subprocess.run(base + enc + [f"{name}.mp4"], cwd=work, capture_output=True, text=True,
-                           encoding="utf-8", errors="replace", creationflags=NO_WINDOW, timeout=RENDER_SECONDS)
+                           encoding="utf-8", errors="replace", creationflags=NO_WINDOW, timeout=timeout)
         if p.returncode == 0:
             if label == "qsv":
                 _qsv_ok = True
@@ -1023,9 +1028,12 @@ def _render_in(work: Path, src: Path, out_dir: Path, name: str, start, end, layo
             _qsv_ok = False
     if not ok:
         raise RuntimeError(f"Render failed: {err}")
+    if layer_only:
+        shutil.move(str(work / f"{name}.mp4"), str(out_dir / f"{name}.mp4"))
+        return {"file": f"{name}.mp4"}
     cover_t = min(1.2, (end - start) / 2)
     run(["ffmpeg", "-y", "-v", "error", "-ss", f"{cover_t:.2f}", "-i", f"{name}.mp4", "-frames:v", "1",
-         "-q:v", "3", f"{name}.jpg"], cwd=work)
+         "-q:v", "3", f"{name}.jpg"], cwd=work, timeout=20)
     for ext in ("mp4", "jpg", "ass"):
         shutil.move(str(work / f"{name}.{ext}"), str(out_dir / f"{name}.{ext}"))
     return {"file": f"{name}.mp4", "cover": f"{name}.jpg"}

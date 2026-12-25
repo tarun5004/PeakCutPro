@@ -75,7 +75,8 @@ function stuCur() {
 const stuHasSong = c => !!(c?.studio?.music_file || c?.studio?.music_lib);
 // what's being edited: the clip's Studio settings as saved (and its captions and heading, once its layers are
 // here), changed here until Save
-const stuLayOk = c => !!(S.stu.lay && S.stu.lay.key === c?.id + ":" + c?.version && S.stu.lay.state === "ready");
+const stuLayerKey = (jid, c) => `${jid}/${c?.id}:${c?.version}`;
+const stuLayOk = c => S.stu.lay?.key === stuLayerKey(S.stu.jid, c) && S.stu.lay.state === "ready";
 function stuDraft(c) {
   const st = c?.studio || {}, L = S.stu.lay, ok = stuLayOk(c), lk = stuLook(c), over = !!(st.over && st.words);
   const D = {music: stuHasSong(c) ? {...STU_M0, ...(st.music || {})} : null, sounds: (st.sounds || []).map(x => ({...x})),
@@ -277,10 +278,9 @@ function drawStudioReal(full) {
     $("#stupp").innerHTML = ic("play");
     stuWire();
   }
-  $(".stu-busy:not(.stu-lay)", st)?.remove();
+  $(".stu-busy", st)?.remove();
   if (busy) st.insertAdjacentHTML("beforeend", `<div class="stu-busy stu-pbar">${stuBar(c.prog?.step || "Being made", c.prog?.p ?? 0.02, "")}</div>`);
   if (!busy && !stuLayOk(c)) stuLayers(j, c);
-  st.classList.toggle("prep", !busy && !stuLayOk(c) && S.stu.lay?.state !== "no");
 
   stuSide(); stuProps(); stuTl(); stuState();
 }
@@ -291,16 +291,23 @@ function stuDownload(j, c) {            // Export: the finished clip, downloaded
 }
 const stuHasWork = c => { const s = c?.studio || {}; return !!(s.music || s.sounds?.length || s.effects?.length || s.look || s.cuts?.length || s.frame || s.own || s.texts?.length || s.gaps?.length || s.range || s.over || s.images?.length || s.after?.length); };
 // the clip's layers (its picture without captions or heading, and its words): asked for, and waited for
-async function stuLayers(j, c) {
-  const key = c.id + ":" + c.version;
-  if (S.stu.lay?.key === key && S.stu.lay.state !== "making") return;
-  if (document.hidden || S.stu.layPending === key || (S.stu.layAsk === key && Date.now() - S.stu.layAt < 900)) return;
+async function stuLayers(j, c, retry = false) {
+  const key = stuLayerKey(j.id, c);
+  if (S.view !== "studio" || key !== stuLayerKey(S.stu.jid, stuCur()[1])) return;
+  if (!retry && S.stu.lay?.key === key && S.stu.lay.state !== "making") return;
+  if (document.hidden || S.stu.layPending === key) return;
+  const delay = S.stu.layAsk === key ? 4500 - (Date.now() - S.stu.layAt) : 0;
+  if (!retry && delay > 0) {
+    clearTimeout(S.stu.layerTimer);
+    S.stu.layerTimer = setTimeout(() => stuLayers(j, c), delay);
+    return;
+  }
   S.stu.layAsk = key; S.stu.layAt = Date.now(); S.stu.layPending = key;
   let r;
   try {
-    r = await send(`/api/jobs/${encodeURIComponent(j.id)}/clips/${encodeURIComponent(c.id)}/studio/layers`, {});
-  } catch {
-    r = {state: "no"};
+    r = await send(`/api/jobs/${encodeURIComponent(j.id)}/clips/${encodeURIComponent(c.id)}/studio/layers${retry ? "?retry=true" : ""}`, {});
+  } catch (error) {
+    r = {state: "no", error: error.message};
   } finally {
     if (S.stu.layPending === key) S.stu.layPending = null;
   }
@@ -314,21 +321,21 @@ async function stuLayers(j, c) {
     S.stu.d = keepDirty ? {...S.stu.d, words: d0.words, hook: d0.hook, hook_at: d0.hook_at, hook_after: d0.hook_after,
                            images: [...(S.stu.d.images || []), ...d0.images.filter(i => i.camp)], texts: [...(S.stu.d.texts || []), ...d0.texts.filter(i => i.camp)]} : d0;
     stuReset(); drawStudio(true);
-  } else if (r.state === "making") { stuBusyChip("Getting the layers ready", r.p ?? 0.02, r.step); stuTlProg(r.p ?? 0.02, r.step); setTimeout(() => S.view === "studio" && stuLayers(j, c), 1000); }
-  else { stuBusyChip(""); $("#stustage")?.classList.remove("prep"); stuTl(); }     // no layers to be had: the clip as it is
+  } else {
+    stuTl();
+    if (r.state === "making") {
+      clearTimeout(S.stu.layerTimer);
+      S.stu.layerTimer = setTimeout(() => stuLayers(j, c), 4500);
+    }
+    else stuSide();
+  }
 }
 const stuBar = (t, p, step) => `<b>${esc(t)}</b><span class="stu-bar0"><i style="width:${Math.round(Math.max(0.02, Math.min(1, p)) * 100)}%"></i></span><small>${Math.round(Math.max(0, Math.min(1, p)) * 100)}%${step ? ` · ${esc(step)}` : ""}</small>`;
-function stuBusyChip(t, p = 0, step = "") {
-  const st = $("#stustage"); if (!st) return;
-  if (!t) { $(".stu-lay", st)?.remove(); return; }
-  const el = $(".stu-lay", st);
-  if (el) { const i = $(".stu-bar0 i", el); if (i) i.style.width = Math.round(Math.max(0.02, Math.min(1, p)) * 100) + "%"; const s = $("small", el); if (s) s.textContent = `${Math.round(p * 100)}%${step ? " · " + step : ""}`; return; }
-  st.insertAdjacentHTML("beforeend", `<div class="stu-busy stu-lay stu-pbar">${stuBar(t, p, step)}</div>`);
-}
-function stuTlProg(p, step) {      // the timeline's note while the layers are got ready: the same bar
-  const i = $("#stutime .stu-tprep .stu-bar0 i"); if (i) i.style.width = Math.round(Math.max(0.02, Math.min(1, p)) * 100) + "%";
-  const s = $("#stutime .stu-tprep small"); if (s) s.textContent = `${Math.round(p * 100)}%${step ? " · " + step : ""}`;
-}
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden || S.view !== "studio") return;
+  const [job, clip] = stuCur();
+  if (job && clip?.status === "done") stuLayers(job, clip);
+});
 // caption groups: the words shown together, as the clip draws them (a few at a time, a new group after a pause)
 function stuGroups(words, per) {     // as the clip groups them: a few words, at most 16 letters, a new one after a pause or a sentence
   const out = []; let g = [];
@@ -460,7 +467,11 @@ function stuSide() {
   }
   if (t[3]) { el.innerHTML = `${head()}<div class="stu-soon">${ic(t[1])}<b>Coming next</b><span>Emoji and stickers, placed and timed on the clip.</span></div>`; return; }
   if (t[0] === "text") {
-    if (!stuLayOk(c)) { el.innerHTML = `${head()}<div class="stu-scroll"><div class="stu-loading"><span class="tpv-spin"></span>Getting the captions ready…</div></div>`; return; }
+    if (!stuLayOk(c)) {
+      const message = S.stu.lay?.state === "no" ? "Editable captions are unavailable." : "Getting the captions ready…";
+      el.innerHTML = `${head()}<div class="stu-scroll"><div class="stu-loading">${message}</div></div>`;
+      return;
+    }
     const D = S.stu.d, gs = stuGroups(D.words || [], Math.max(1, Math.min(stuLook(c)?.cap?.per || 3, 5)));
     if (el.dataset.k === S.stu.cid + ":" + gs.length && el.querySelector(":focus")) return;   // typing: leave it be
     el.dataset.k = S.stu.cid + ":" + gs.length;
@@ -673,7 +684,13 @@ function stuProps() {
 function stuTl() {
   const el = $("#stutime"), [, c] = stuCur(); if (!el || !c) return;
   if (c.status === "done" && !stuLayOk(c) && S.stu.lay?.state !== "no") {     // the layers are being got ready: no half timeline
-    el.innerHTML = `<div class="stu-tprep"><b>Getting the clip's layers ready</b><span class="stu-bar0"><i style="width:${Math.round((S.stu.lay?.p ?? 0.02) * 100)}%"></i></span><small>${Math.round((S.stu.lay?.p ?? 0.02) * 100)}%</small><span>Its video, captions, heading and the rest, each on its own row.</span></div>`;
+    const step = S.stu.lay?.step || "Preparing editable layers";
+    if ($("[data-layer-step]", el)?.textContent !== step)
+      el.innerHTML = `<div class="stu-tprep" role="status"><span class="tpv-spin" aria-hidden="true"></span><b data-layer-step>${esc(step)}</b><span>You can play or download the clip now.</span></div>`;
+    return;
+  }
+  if (S.stu.lay?.error && !stuLayOk(c)) {
+    el.innerHTML = `<div class="stu-tprep" role="status"><b>Couldn't prepare editable layers</b><span>${esc(S.stu.lay.error)}</span><button type="button" class="btn sm" data-act="stulayerretry">Retry layers</button></div>`;
     return;
   }
   const D = S.stu.d, M = D.music, st = c.studio || {}, m = stuMap(c), T = stuSpan(c, m), pc = x => (x / T * 100).toFixed(3) + "%";
@@ -1438,6 +1455,11 @@ function stuCapText(i, text) {
   D.words.splice(at, g.ws.length, ...fresh);
 }
 async function stuAct(a, d, b) {
+  if (a === "stulayerretry") {
+    const [job, clip] = stuCur();
+    if (job && clip) return stuLayers(job, clip, true);
+    return;
+  }
   const [j, c] = stuCur(), v = $("#stuv");
   if (a === "stugsel") { S.stu.gsel = [d.j, d.c]; return stuGalPaint(); }
   if (a === "stuopen") { const [jj, cc] = S.stu.gsel || []; if (jj) stuPick(jj, cc); return; }

@@ -1003,26 +1003,33 @@ def _need_ai():
 def create_from_link(body: dict = Body(...)):
     _need_verified()
     _quota()
-    _need_ai()                                   # no working AI key, no clipping
     _throttle("newjob:" + ctx.uid(), 30, 600)
     url = str(body.get("url", "")).strip()[:500]
     if not media.site_allowed(url):
         raise HTTPException(400, "Paste a full link to a YouTube, Twitch or Kick video.")
+    seen = media._PREVIEWS.get(url)
     # even while YouTube is refusing us the video is queued: if it can't be fetched, its row offers the one-click
     # download and upload instead of an error
     creator = str(body.get("creator") or "") or None
     if creator and not creators.get(creator):
         raise HTTPException(404, "No such streamer")
     try:
+        source = {"type": "url", "url": url, "name": url}
+        if "manual_range" in body:
+            if seen and seen.get("is_live"):
+                raise ValueError("Choose a recorded video for a manual cut.")
+            source["manual_range"] = source_edit.link_range(body["manual_range"])
+        else:
+            _need_ai()
         with _create_lock:
             _job_slots()
-            job = jobs.create({"type": "url", "url": url, "name": url}, body.get("options") or {}, creator=creator)
+            job = jobs.create(source, body.get("options") or {}, enqueue=False, creator=creator)
     except (ValueError, TypeError) as e:
         raise HTTPException(400, str(e) if isinstance(e, ValueError) else "Those options aren't valid.")
-    seen = media._PREVIEWS.get(url)  # already looked up while the user was typing: show it straight away
     if seen:
         job.update(title=seen["title"], uploader=seen["uploader"], duration=seen["duration"])
-        jobs.save(job)
+    jobs.enqueue(job)
+    if seen:
         uid, jid = ctx.uid(), job["id"]
 
         def thumb():                 # its picture is fetched after answering, so the page gets its card at once
@@ -1346,12 +1353,14 @@ def cancel_job(jid: str):
 def retry_video(jid: str):
     job = _job_or_404(jid)
     _need_verified()
-    _need_ai()
+    manual = bool(job["source"].get("manual_range"))
+    if not manual:
+        _need_ai()
     _job_slots()
     _quota()
     restore_analysis = (job.get("error") == "Candidate quote was not found in the transcript."
                         and (jobs.job_dir(jid) / "words.json").is_file())
-    if not restore_analysis and (job.get("source", {}).get("type") != "url" or not jobs.retained_url_video(job)):
+    if not manual and not restore_analysis and (job.get("source", {}).get("type") != "url" or not jobs.retained_url_video(job)):
         raise HTTPException(409, "This video has no completed local copy. Upload the file to continue.")
     with jobs._lock:
         if job["status"] != "error" or account._busy(job) or any(c["status"] == "done" for c in job["clips"]):
@@ -1359,7 +1368,9 @@ def retry_video(jid: str):
         job["options"].pop("force", None)
         if restore_analysis:
             job["resume"] = True
-        stage = "Waiting to retry clip selection" if restore_analysis else "Waiting to use the saved video"
+        stage = "Waiting to retry your cut" if manual else "Waiting to retry clip selection" if restore_analysis else "Waiting to use the saved video"
+        if manual:
+            job.pop("cancel_asked", None)
         job.update(status="queued", stage=stage, progress=0.0, error=None)
         jobs.enqueue(job)
     return jobs.public(job)

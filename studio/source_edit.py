@@ -126,6 +126,60 @@ def _interval(job, start, end, *, maximum, minimum=0):
     return a, b
 
 
+def link_range(body):
+    if not isinstance(body, dict) or set(body) != {"start", "end"}:
+        raise ValueError("Choose a start and end time.")
+    end = body["end"]
+    start, stop = _interval({"duration": end}, body["start"], end, minimum=3, maximum=MAX_LENGTH)
+    return [start, stop]
+
+
+def render_link(job):
+    """Download only the selected span, then use the existing manual clip renderer."""
+    url = job["source"]["url"]
+    start, end = job["source"]["manual_range"]
+    job.pop("resume", None)
+    jobs._check_cancel(job)
+    if job["clips"] and job["clips"][0]["status"] == "done":
+        jobs._set(job, status="done", stage="Ready", progress=1.0, error=None)
+        return
+    jobs._set(job, status="running", stage="Checking the selected range", progress=.04, error=None)
+    if not job["duration"]:
+        info = media.info(url)
+        if info["kind"] != "video" or info["is_live"]:
+            raise ValueError("Choose a recorded video for a manual cut.")
+        job.update(title=info["title"] or "Video", uploader=info["uploader"], duration=info["duration"])
+    start, end = _interval(job, start, end, minimum=3, maximum=MAX_LENGTH)
+    if not job["clips"]:
+        clip = _new_clip(job, start, end, "")
+        clip["hook"] = job["options"].get("hook_text", "")
+        clip["reason"] = "Selected by hand from the video link."
+        job["clips"].append(clip)
+    clip = job["clips"][0]
+    clip.update(status="queued", error=None, captions=False)
+    if not _inside(job, clip.get("src"), media_only=True):
+        jobs._set(job, stage="Downloading the selected range", progress=.12)
+        _check_free(job, max(16 * 1024**2, int((end - start) * 3_000_000)))
+        directory = Path(job["dir"]) / "clips"
+        directory.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="pk-range-") as stage:
+            part = media.download_section(url, Path(stage), "source", start, end,
+                                          int(job["options"]["quality"]), exact=True)
+            jobs._check_cancel(job)
+            info = media.probe(part, require_audio=False)
+            if info["duration"] < end - start - .25:
+                raise ValueError("The site sent an incomplete range. Try again or use a local copy.")
+            filename = directory / f"{clip['id']}.src{part.suffix.lower()}"
+            shutil.move(str(part), str(filename))
+        clip.update(src=str(filename), src_offset=start, src_end=end)
+        jobs.save(job)
+    jobs._set(job, stage="Rendering your clip", progress=.60)
+    render_manual(job, clip)
+    if clip["status"] != "done":
+        raise RuntimeError(clip.get("error") or "Could not render the selected range.")
+    jobs._set(job, status="done", stage="Ready", progress=1.0, error=None)
+
+
 def _source_for_range(job, start, end):
     source = whole_source(job)
     if source:
@@ -229,7 +283,7 @@ def render_manual(job, clip):
             for key in ("src", "src_offset", "src_end"):
                 clip.pop(key, None)
         _check_free(job, required)
-        info = media.probe(source)
+        info = media.probe(source, require_audio=False)
         jobs.render_one(job, clip, _words(job, start, end), dimensions=(info["width"], info["height"]))
     except (OSError, ValueError, RuntimeError, StorageFull, subprocess.SubprocessError) as error:
         clip.update(status="error", error=safe.friendly(error, 300))
