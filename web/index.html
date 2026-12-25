@@ -2242,6 +2242,8 @@ textarea.cpg-in{height:auto;padding:8px 12px;resize:vertical}.cpg-in:focus{borde
 .batch-editor{width:min(820px,88vw)}
 .batch-preview:not([hidden]){width:100%;height:min(32vh,280px);background:#121522;border-radius:8px;display:block}
 .batch-track{position:relative;height:48px;margin:8px 0;border:1px solid var(--line);border-radius:8px;background:#eef0fa;touch-action:none;user-select:none;cursor:crosshair}
+.batch-range-layer,.batch-playhead{position:absolute;inset:0;pointer-events:none}
+.batch-playhead{right:auto;width:2px;border-radius:2px;background:#3948a9}
 .batch-range{position:absolute;top:5px;bottom:5px;background:#c2cafa;border:1px solid #6679d7;border-radius:4px;pointer-events:none}
 .batch-edge{position:absolute;top:0;bottom:0;width:12px;padding:0;pointer-events:auto;touch-action:none;border:0;background:#596bc3;cursor:ew-resize}
 .batch-edge[data-edge=start]{left:0}.batch-edge[data-edge=end]{right:0}
@@ -7064,7 +7066,7 @@ document.addEventListener("click", async e => {
 </script>
 <script src="/assets/clip-studio.js?v=3"></script>
 <script src="/assets/local-video-controls.js?v=4"></script>
-<script src="/assets/batch.js?v=2"></script>
+<script src="/assets/batch.js?v=3"></script>
 <script src="/assets/tiktok-post.js?v=2"></script>
 <script>
 $("#collapseBtn").innerHTML = ic("sidebar"); $("#menuBtn").innerHTML = ic("menu");

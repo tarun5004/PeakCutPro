@@ -4,6 +4,33 @@ function batchTime(seconds) {
   return fmtLen(Math.floor(tenths / 10)) + (tenths % 10 ? "." + tenths % 10 : "");
 }
 
+let batchYouTubeAPI;
+function loadBatchYouTubeAPI() {
+  if (window.YT?.Player) return Promise.resolve(window.YT);
+  if (!batchYouTubeAPI) batchYouTubeAPI = new Promise(resolve => {
+    const script = document.createElement("script");
+    const previous = window.onYouTubeIframeAPIReady;
+    let settled = false;
+    const finish = api => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeout);
+      window.onYouTubeIframeAPIReady = previous;
+      if (!api) { script.remove(); batchYouTubeAPI = null; }
+      resolve(api);
+    };
+    const timeout = setTimeout(() => finish(null), 8000);
+    window.onYouTubeIframeAPIReady = () => {
+      finish(window.YT?.Player ? window.YT : null);
+      if (typeof previous === "function") previous();
+    };
+    script.onerror = () => finish(null);
+    script.src = "https://www.youtube.com/iframe_api";
+    document.head.append(script);
+  });
+  return batchYouTubeAPI;
+}
+
 async function showPreparedBatch(job, draft = []) {
   if (S.view !== "library") go("library");
   if (!jobOf(job.id)) S.jobs.unshift(job);
@@ -61,27 +88,31 @@ function openBatchEditor(job, draft = []) {
   const url = `/api/jobs/${encodeURIComponent(job.id)}`;
   const linked = job.source.type === "url" && job.source.batch_source;
   const vid = /^[A-Za-z0-9_-]{11}$/.test(job.batch_video_id || "") ? job.batch_video_id : "";
-  const embed = at => `https://www.youtube-nocookie.com/embed/${vid}?playsinline=1&start=${Math.floor(at)}`;
+  const embed = (at, autoplay = false) => `https://www.youtube-nocookie.com/embed/${vid}?` +
+    new URLSearchParams({playsinline: "1", enablejsapi: "1", origin: location.origin,
+      start: Math.floor(at), autoplay: autoplay ? "1" : "0"});
   const langs = Object.entries(speechLangs());
   dlg.innerHTML = `<form class="dlg batch-editor">
     <h2>Batch Studio</h2>
     <p class="help">${esc(job.title || job.source.name)} · ${fmtLen(duration)}</p>
-    ${linked ? `${vid ? `<iframe class="batch-preview" title="YouTube video preview" src="${embed(0)}" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen></iframe>`
+    ${linked ? `${vid ? `<iframe class="batch-preview" title="YouTube video preview" src="${embed(0)}" referrerpolicy="strict-origin-when-cross-origin" allow="autoplay" allowfullscreen></iframe>`
       : ""}<a class="lnk" href="${esc(job.source.url)}" target="_blank" rel="noopener">Open original video</a>
       <img class="source-frame" data-remote-frame alt="Nearest timeline preview" hidden>`
       : `<video class="batch-preview" src="${url}/batch-source" preload="metadata" controls playsinline></video>`}
     <div class="source-frame" data-poster role="img" aria-label="Approximate source frame" hidden></div>
     <p class="help" data-video-status hidden>Browser preview is unavailable for this format. Use the timeline times below.</p>
     <div class="row batch-nav">
-      ${linked && vid ? `<button class="btn sm" type="button" data-preview-time>Preview at cursor</button>` : ""}
-      <button class="btn sm" type="button" data-mark="in">Set start at playhead</button>
-      <button class="btn sm" type="button" data-mark="out">Set end at playhead</button>
+      ${linked && vid ? `<button class="btn sm" type="button" data-preview-time>Play from cursor</button>` : ""}
+      <button class="btn sm" type="button" data-mark="in">Set start at cursor</button>
+      <button class="btn sm" type="button" data-mark="out">Set end at cursor</button>
       <label>Zoom <select name="zoom"><option value="0">Full video</option><option value="1200">20 min</option><option value="300">5 min</option><option value="60">1 min</option></select></label>
       <input name="window" type="range" min="0" max="0" step=".1" value="0" aria-label="Timeline position" disabled>
     </div>
-    <div class="batch-track" aria-label="Drag on timeline to select a clip"></div>
+    <div class="batch-track" aria-label="Drag on timeline to select a clip">
+      <div class="batch-range-layer"></div><i class="batch-playhead" aria-hidden="true" hidden></i>
+    </div>
     <div class="row batch-timestamps" aria-hidden="true"><small data-left></small><small data-quarter></small><small data-mid></small><small data-three-quarter></small><small data-right></small></div>
-    <p class="help" data-time></p>
+    <div class="row"><small data-time></small><small data-player-time></small></div>
     <p class="help">Drag to add ranges. Drag the ends to adjust them.</p>
     <div class="batch-list"></div>
     <div class="fields">
@@ -94,16 +125,34 @@ function openBatchEditor(job, draft = []) {
     <div class="dlg-foot"><button class="btn" type="button" data-close>Close</button><button type="submit" class="btn primary" disabled>Generate batch</button></div>
   </form>`;
   const form = $("form", dlg), track = $(".batch-track", form), video = $("video", form), frame = $("iframe", form);
+  const marker = $(".batch-playhead", track), rangeLayer = $(".batch-range-layer", track);
+  const markIn = $('[data-mark="in"]', form), markOut = $('[data-mark="out"]', form);
   const status = $("[data-batch-status]", form), submit = $("button[type=submit]", form);
   const scroller = form.elements.window;
   const valid = r => r.start >= 0 && r.end <= duration + .01 && r.end - r.start >= 3 - .0001 && r.end - r.start <= 1200 + .0001;
   const ranges = draft.filter(valid).slice(0, 8).map(r => ({start:r.start, end:r.end}));
   let windowStart = 0, windowLength = duration, playhead = 0, mark = null, drag = null, seekTimer, sending = false, sheet;
+  let player, playerReady = false, playerTimer, closed = false;
   let remoteFrames = [];
   let requestId = crypto.randomUUID().replaceAll("-", "");
   let previousRequest;
   const xAt = time => (time - windowStart) / windowLength * 100;
   const bounded = (time, min, max) => Math.max(min, Math.min(max, time));
+  const active = () => !closed && dlg.open && form.isConnected;
+  const playerTime = () => {
+    const time = video?.readyState ? video.currentTime : playerReady ? player.getCurrentTime() : null;
+    return Number.isFinite(time) ? bounded(time, 0, duration) : null;
+  };
+  function paintPlayback() {
+    const current = playerTime();
+    const position = current === null ? -1 : xAt(current);
+    marker.hidden = position < 0 || position > 100;
+    if (!marker.hidden) marker.style.left = position + "%";
+    const source = current === null ? "cursor" : "video time";
+    markIn.textContent = "Set start at " + source;
+    markOut.textContent = "Set end at " + source;
+    $("[data-player-time]", form).textContent = current === null ? "" : "Video " + batchTime(current);
+  }
   const fromPointer = e => {
     const rect = track.getBoundingClientRect();
     return Math.round((windowStart + windowLength * bounded((e.clientX - rect.left) / rect.width, 0, 1)) * 100) / 100;
@@ -119,7 +168,7 @@ function openBatchEditor(job, draft = []) {
   }
   const moveHead = time => {
     playhead = time;
-    $("[data-time]", form).textContent = batchTime(time);
+    $("[data-time]", form).textContent = "Cursor " + batchTime(time);
     paintPoster(time);
     if (remoteFrames.length) {
       const originalIndex = bounded(Math.floor(time / duration * remoteFrames.length), 0, remoteFrames.length - 1);
@@ -130,7 +179,7 @@ function openBatchEditor(job, draft = []) {
     if (!video) return;
     clearTimeout(seekTimer);
     seekTimer = setTimeout(() => {
-      if (dlg.open && form.isConnected && video.readyState && video.paused && Math.abs(video.currentTime - time) >= .1)
+      if (active() && video.readyState && video.paused && Math.abs(video.currentTime - time) >= .1)
         video.currentTime = Math.min(time, video.duration);
     }, 150);
   };
@@ -141,7 +190,7 @@ function openBatchEditor(job, draft = []) {
     }
     $("[data-right]", form).textContent = fmtLen(windowStart + windowLength);
     const shown = drag?.index == null && drag ? [...ranges, drag.range] : ranges;
-    track.innerHTML = shown.map((range, i) => {
+    rangeLayer.innerHTML = shown.map((range, i) => {
       const left = xAt(range.start), right = xAt(range.end);
       if (right < 0 || left > 100) return "";
       const handle = (edge, show) => show && i < ranges.length
@@ -149,6 +198,7 @@ function openBatchEditor(job, draft = []) {
       return `<div class="batch-range" style="left:${Math.max(0,left)}%;width:${Math.min(100,right)-Math.max(0,left)}%">${handle("start", left >= 0)}${handle("end", right <= 100)}</div>`;
     }).join("");
     $(".batch-list", form).innerHTML = ranges.map((r, i) => `<div class="row"><span>Clip ${i + 1} · ${batchTime(r.start)}–${batchTime(r.end)} (${fmtLen(r.end - r.start)})</span><button class="btn sm ghost" type="button" data-drop="${i}">Remove</button></div>`).join("");
+    paintPlayback();
     submit.disabled = sending || !ranges.length;
   }
   function add(range) {
@@ -202,13 +252,7 @@ function openBatchEditor(job, draft = []) {
     scroller.oninput();
   };
   scroller.oninput = () => { windowStart = Number(scroller.value); paint(); };
-  if (video) video.ontimeupdate = () => {
-    if (drag || video.seeking) return;
-    if (!video.paused || Math.abs(video.currentTime - playhead) < .2) {
-      playhead = video.currentTime;
-      $("[data-time]", form).textContent = batchTime(playhead);
-    }
-  };
+  if (video) video.onloadedmetadata = video.ontimeupdate = paintPlayback;
   if (video) video.onerror = async () => {
     if (!dlg.open || !form.isConnected) return;
     video.hidden = true;
@@ -234,15 +278,18 @@ function openBatchEditor(job, draft = []) {
     const button = event.target.closest("button");
     if (!button || sending) return;
     if (button.hasAttribute("data-close")) dlg.close();
-    if (button.hasAttribute("data-preview-time") && frame) frame.src = embed(playhead);
+    if (button.hasAttribute("data-preview-time") && frame) {
+      if (playerReady) { player.seekTo(playhead, true); player.playVideo(); }
+      else frame.src = embed(playhead, true);
+    }
     if (button.dataset.drop != null) { ranges.splice(Number(button.dataset.drop), 1); paint(); }
     if (button.dataset.mark === "in") {
-      mark = Math.round(playhead * 100) / 100;
+      mark = Math.round((playerTime() ?? playhead) * 100) / 100;
       status.textContent = "Start selected at " + batchTime(mark);
     }
     if (button.dataset.mark === "out") {
       if (mark === null) { status.textContent = "Set the start first."; return; }
-      add({start: mark, end: Math.round(playhead * 100) / 100});
+      add({start: mark, end: Math.round((playerTime() ?? playhead) * 100) / 100});
       mark = null;
       paint();
     }
@@ -271,14 +318,38 @@ function openBatchEditor(job, draft = []) {
     }
   };
   dlg.addEventListener("close", () => {
+    closed = true;
     clearTimeout(seekTimer);
-    if (frame) frame.src = "about:blank";
+    clearInterval(playerTimer);
+    if (player) player.destroy();
+    else if (frame) frame.src = "about:blank";
     if (video) { video.pause(); video.removeAttribute("src"); video.load(); }
   }, {once:true});
   paint();
   moveHead(0);
   if (ranges.length < draft.length) status.textContent = "Some saved ranges do not fit this file. Review the remaining selections.";
   dlg.showModal();
+  if (frame) loadBatchYouTubeAPI().then(api => {
+    if (!api || !active()) return;
+    player = new api.Player(frame, {events: {
+      onReady: event => {
+        if (!active()) return;
+        player = event.target;
+        playerReady = true;
+        paintPlayback();
+        playerTimer = setInterval(() => { if (active() && !document.hidden) paintPlayback(); }, 250);
+      },
+      onError: () => {
+        if (!active()) return;
+        playerReady = false;
+        clearInterval(playerTimer);
+        paintPlayback();
+        const note = $("[data-video-status]", form);
+        note.hidden = false;
+        note.textContent = "YouTube playback is unavailable here. You can still select ranges on the timeline.";
+      }
+    }});
+  }).catch(() => {});
   if (linked && vid) api("/api/preview/frames?" + new URLSearchParams({url: job.source.url})).then(result => {
     if (!dlg.open || !form.isConnected) return;
     const frames = result.frames || [];
