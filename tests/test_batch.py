@@ -208,6 +208,8 @@ class BatchTests(unittest.TestCase):
 
         def fetch(link, directory, start, end, stop, progress):
             self.assertEqual(link, url)
+            active = next(c for c in job["clips"] if c["start"] == start)
+            self.assertEqual(active["prog"], {"step": "Waiting for the video site", "p": None})
             if start == 6000:
                 raise RuntimeError("ffmpeg exited with code 3436169992")
             progress(.5)
@@ -248,6 +250,15 @@ class BatchTests(unittest.TestCase):
         with self.assertRaises(batch_fetch.Stalled):
             batch_fetch._wait([sys.executable, "-c", "import time; time.sleep(30)"], 4, stop, progress.append,
                               stalled_after=.3)
+
+    def test_download_activity_without_ffmpeg_timing_does_not_invent_a_percentage(self):
+        folder = Path(ROOT.name) / "active-download"
+        folder.mkdir()
+        script = "import sys, time\nwith open(sys.argv[1], 'wb', buffering=0) as f:\n for _ in range(5):\n  f.write(b'chunk')\n  time.sleep(.3)"
+        progress = []
+        batch_fetch._wait([sys.executable, "-c", script, str(folder / "source.mp4.part")], 4,
+                          threading.Event(), progress.append, stalled_after=.9, output_dir=folder)
+        self.assertEqual(progress, [])
 
 
 def tearDownModule():

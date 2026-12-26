@@ -3940,6 +3940,7 @@ async function sendBig(f, who, opts = jobOptions(), purpose = "") {
   const put = i => new Promise((ok, fail) => {
     const x = new XMLHttpRequest();
     x.open("PUT", `/api/upload/${s.id}/${i}`);
+    if (purpose === "batch-source") x.timeout = 120_000;
     x.setRequestHeader("Content-Type", "application/octet-stream");
     x.upload.onprogress = e => { sent[i] = e.loaded; show(); };
     x.onload = () => {
@@ -7078,7 +7079,7 @@ document.addEventListener("click", async e => {
 });
 
 </script>
-<script src="/assets/clip-studio.js?v=3"></script>
+<script src="/assets/clip-studio.js?v=4"></script>
 <script src="/assets/local-video-controls.js?v=4"></script>
 <script src="/assets/batch.js?v=4"></script>
 <script src="/assets/tiktok-post.js?v=2"></script>

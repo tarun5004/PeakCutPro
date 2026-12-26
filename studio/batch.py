@@ -229,13 +229,17 @@ def _linked_piece(job, clip, progress, stop):
     if existing:
         return existing, clip["batch_piece_audio"]
     editor_render._check(stop)
-    progress("Downloading selected range", .02)
+    progress("Waiting for the video site", None)
     _check_free(job, max(16 * 1024**2, int((end - start) * 2_000_000)))
     directory = Path(job["dir"]) / "clips"
     directory.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".batch-source-", dir=directory) as temporary:
-        part = batch_fetch.fetch(job["source"]["url"], temporary, start, end, stop,
-                                 lambda fraction: progress("Downloading selected range", .02 + .18 * fraction))
+        try:
+            part = batch_fetch.fetch(job["source"]["url"], temporary, start, end, stop,
+                                     lambda fraction: progress("Downloading selected range", .20 * fraction))
+        except (OSError, RuntimeError, subprocess.SubprocessError):
+            clip["batch_source_refused"] = True  # local upload can reuse the selection after a download failure
+            raise
         editor_render._check(stop)
         info = editor.probe_media(part, "video", max_duration=MAX_CLIP_SECONDS + 2)
         if abs(info["duration"] - (end - start)) > .5:
@@ -281,7 +285,7 @@ def _export(job, clip):
         clip.update(status="error", error="Batch stopped. Retry to export this clip.")
     except (OSError, RuntimeError, ValueError, TypeError, StorageFull, subprocess.SubprocessError) as error:
         denied = media.section_refused(error)
-        clip.update(status="error", batch_source_refused=denied or isinstance(error, batch_fetch.Stalled),
+        clip.update(status="error", batch_source_refused=bool(clip.get("batch_source_refused")) or denied or isinstance(error, batch_fetch.Stalled),
                     error=media.SECTION_REFUSED if denied else safe.friendly(error, 300))
     except Exception:
         log.exception("Unexpected batch export error")

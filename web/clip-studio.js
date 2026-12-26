@@ -279,7 +279,7 @@ function drawStudioReal(full) {
     stuWire();
   }
   $(".stu-busy", st)?.remove();
-  if (busy) st.insertAdjacentHTML("beforeend", `<div class="stu-busy stu-pbar">${stuBar(c.prog?.step || "Being made", c.prog?.p ?? 0.02, "")}</div>`);
+  if (busy) st.insertAdjacentHTML("beforeend", `<div class="stu-busy stu-pbar">${stuBar(c.prog?.step || "Being made", c.prog?.p)}</div>`);
   if (!busy && !stuLayOk(c)) stuLayers(j, c);
 
   stuSide(); stuProps(); stuTl(); stuState();
@@ -296,6 +296,7 @@ async function stuLayers(j, c, retry = false) {
   if (S.view !== "studio" || key !== stuLayerKey(S.stu.jid, stuCur()[1])) return;
   if (!retry && S.stu.lay?.key === key && S.stu.lay.state !== "making") return;
   if (document.hidden || S.stu.layPending === key) return;
+  if (retry || S.stu.layerWait?.key !== key) S.stu.layerWait = {key, until: Date.now() + 90_000};
   const delay = S.stu.layAsk === key ? 4500 - (Date.now() - S.stu.layAt) : 0;
   if (!retry && delay > 0) {
     clearTimeout(S.stu.layerTimer);
@@ -305,9 +306,12 @@ async function stuLayers(j, c, retry = false) {
   S.stu.layAsk = key; S.stu.layAt = Date.now(); S.stu.layPending = key;
   let r;
   try {
-    r = await send(`/api/jobs/${encodeURIComponent(j.id)}/clips/${encodeURIComponent(c.id)}/studio/layers${retry ? "?retry=true" : ""}`, {});
+    r = await api(`/api/jobs/${encodeURIComponent(j.id)}/clips/${encodeURIComponent(c.id)}/studio/layers${retry ? "?retry=true" : ""}`, {
+      method: "POST", headers: {"Content-Type": "application/json"}, body: "{}", signal: AbortSignal.timeout(15_000)
+    });
+    if (r.state === "making" && Date.now() >= S.stu.layerWait?.until) r = {state: "waiting"};
   } catch (error) {
-    r = {state: "no", error: error.message};
+    r = error.name === "TimeoutError" ? {state: "waiting"} : {state: "no", error: error.message};
   } finally {
     if (S.stu.layPending === key) S.stu.layPending = null;
   }
@@ -330,7 +334,11 @@ async function stuLayers(j, c, retry = false) {
     else stuSide();
   }
 }
-const stuBar = (t, p, step) => `<b>${esc(t)}</b><span class="stu-bar0"><i style="width:${Math.round(Math.max(0.02, Math.min(1, p)) * 100)}%"></i></span><small>${Math.round(Math.max(0, Math.min(1, p)) * 100)}%${step ? ` · ${esc(step)}` : ""}</small>`;
+function stuBar(title, fraction) {
+  if (!Number.isFinite(fraction)) return `<b>${esc(title)}</b><span class="tpv-spin" aria-hidden="true"></span>`;
+  const percent = Math.round(Math.max(0, Math.min(1, fraction)) * 100);
+  return `<b>${esc(title)}</b><span class="stu-bar0"><i style="width:${percent}%"></i></span><small>${percent}%</small>`;
+}
 document.addEventListener("visibilitychange", () => {
   if (document.hidden || S.view !== "studio") return;
   const [job, clip] = stuCur();
@@ -683,6 +691,10 @@ function stuProps() {
 // the timeline: a toolbar, the ruler, and a row for each layer; click a layer to pick it, drag it to move it
 function stuTl() {
   const el = $("#stutime"), [, c] = stuCur(); if (!el || !c) return;
+  if (c.status === "done" && !stuLayOk(c) && S.stu.lay?.state === "waiting") {
+    el.innerHTML = `<div class="stu-tprep" role="status"><b>Editable layers are taking longer than expected</b><span>You can still play or download the finished clip.</span><button type="button" class="btn sm" data-act="stulayerretry">Check layer progress</button></div>`;
+    return;
+  }
   if (c.status === "done" && !stuLayOk(c) && S.stu.lay?.state !== "no") {     // the layers are being got ready: no half timeline
     const step = S.stu.lay?.step || "Preparing editable layers";
     if ($("[data-layer-step]", el)?.textContent !== step)

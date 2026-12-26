@@ -36,7 +36,7 @@ def _stop_process(child):
         child.kill()
 
 
-def _wait(command, duration, stop, on_progress, *, stalled_after=90):
+def _wait(command, duration, stop, on_progress, *, stalled_after=90, output_dir=None):
     recent = queue.Queue(maxsize=8)
     child = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                              creationflags=media.NO_WINDOW, start_new_session=os.name != "nt")
@@ -53,7 +53,7 @@ def _wait(command, duration, stop, on_progress, *, stalled_after=90):
     reader = threading.Thread(target=read_progress, daemon=True)
     reader.start()
     started = advanced_at = time.monotonic()
-    position = 0
+    position = written = 0
     try:
         while child.poll() is None:
             editor_render._check(stop)
@@ -63,6 +63,17 @@ def _wait(command, duration, stop, on_progress, *, stalled_after=90):
                 if got > position:
                     advanced_at, position = now, got
                     on_progress(min(1, position / duration))
+            if output_dir is not None:
+                # Some downloads write media without FFmpeg timing. Growth proves activity, not a percentage.
+                sizes = []
+                for output in output_dir.glob("source.*"):
+                    try:
+                        sizes.append(output.stat().st_size)
+                    except FileNotFoundError:  # the downloader can rename a partial file at any time
+                        continue
+                size = max(sizes, default=0)
+                if size > written:
+                    written, advanced_at = size, now
             if now - advanced_at > stalled_after:
                 raise Stalled("The download made no progress. Retry or use a local copy.")
             if now - started > max(120, 60 + 6 * duration):
@@ -82,7 +93,8 @@ def fetch(url, directory, start, end, stop, on_progress):
     request = directory / "request.json"
     request.write_text(json.dumps({"url": url, "start": start, "end": end}), encoding="utf-8")
     editor_render._check(stop)
-    _wait([sys.executable, "-m", "studio.batch_fetch", str(request)], end - start, stop, on_progress)
+    _wait([sys.executable, "-m", "studio.batch_fetch", str(request)], end - start, stop, on_progress,
+          output_dir=directory)
     result = json.loads((directory / "result.json").read_text(encoding="utf-8"))
     if result.get("refused"):
         raise media.SectionRefused(media.SECTION_REFUSED)
