@@ -109,6 +109,28 @@ class BatchTests(unittest.TestCase):
         self.queue.done()
         self.assertNotIn("file", job["clips"][-1])
 
+    def test_ai_range_reuses_prepared_upload_and_can_be_retried(self):
+        original = self.import_file(self.source("highlight-source.mp4", 12, audio=True))
+        endpoint = f"/api/jobs/{original['id']}/find-highlights"
+        request = {"id": "a" * 32, "start": 2, "end": 10, "options": {"max_clips": 2, "focus": "Useful ideas"}}
+        with patch.object(brain, "require_ai"):
+            self.assertEqual(self.client.post(endpoint, json={**request, "end": 30}).status_code, 400)
+            self.assertEqual(self.client.post(endpoint, json={**request, "start": 9}).status_code, 400)
+            response = self.client.post(endpoint, json=request)
+            self.assertEqual(response.status_code, 200, response.text)
+            result = response.json()
+            self.assertEqual(self.client.post(endpoint, json=request).json()["id"], result["id"])
+            self.assertEqual(self.client.post(endpoint, json={**request, "end": 9}).status_code, 409)
+        queued = jobs._jobs[result["id"]]
+        self.addCleanup(jobs._jobs.pop, queued["id"], None)
+        self.addCleanup(jobs._by_user[queued["user"]].pop, queued["id"], None)
+        self.assertEqual(self.queue.get(), ("job", queued["id"], None))
+        self.queue.done()
+        self.assertTrue(Path(queued["source"]["path"]).samefile(original["source"]["path"]))
+        self.assertEqual(original["status"], "done")
+        self.assertEqual((result["options"]["range_start"], result["options"]["range_end"]), (2, 10))
+        self.assertEqual(result["options"]["max_clips"], 2)
+
     def test_selected_audio_gets_offset_correct_captions_and_batch_publishing_is_idempotent(self):
         job = self.import_file(self.source("speech-fixture.mp4", 8, audio=True))
         with patch.object(transcribe, "model_ready", return_value=True), \
@@ -171,6 +193,18 @@ class BatchTests(unittest.TestCase):
                 jobs._run_job(job)
             self.queue.done()
         self.assertEqual((job["status"], job["duration"], job["batch_video_id"]), ("done", 7200, "abcdefghijk"))
+        ai_endpoint = f"/api/jobs/{jid}/find-highlights"
+        ai_request = {"id": "b" * 32, "start": 15, "end": 300}
+        self.assertEqual(self.client.post(ai_endpoint, json=ai_request).status_code, 400)
+        with patch.object(brain, "require_ai"), patch.object(media, "download_section", side_effect=AssertionError):
+            response = self.client.post(ai_endpoint, json={**ai_request, "authorized": True})
+            self.assertEqual(response.status_code, 200, response.text)
+        ai_job = jobs._jobs[response.json()["id"]]
+        self.addCleanup(jobs._jobs.pop, ai_job["id"], None)
+        self.addCleanup(jobs._by_user[ai_job["user"]].pop, ai_job["id"], None)
+        self.assertEqual(ai_job["source"]["url"], url)
+        self.assertEqual(self.queue.get(), ("job", ai_job["id"], None))
+        self.queue.done()
 
         def fetch(link, directory, start, end, stop, progress):
             self.assertEqual(link, url)

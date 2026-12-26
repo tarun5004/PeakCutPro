@@ -2240,6 +2240,10 @@ textarea.cpg-in{height:auto;padding:8px 12px;resize:vertical}.cpg-in:focus{borde
 .link-frame-list{display:flex;overflow:auto;gap:8px;padding:8px 0}.link-frame-list button{display:grid;gap:3px;padding:4px}.link-frame-list img{display:block;width:96px;object-fit:contain;aspect-ratio:16/9}#cdTikTok{margin:12px 0;display:grid;gap:8px}#cdTikTokDetails{display:grid;gap:8px}
 .source-frame{background-repeat:no-repeat;border-radius:8px;background-color:var(--muted);margin:8px 0}
 .batch-editor{width:min(820px,88vw)}
+.batch-editor [hidden]{display:none!important}
+.batch-modes{margin:12px 0;display:flex;width:max-content;max-width:100%}
+.batch-modes button{flex:1}
+.batch-modes button[aria-pressed=true]{background:var(--brand);color:var(--brand-ink)}
 .batch-preview:not([hidden]){width:100%;height:min(32vh,280px);background:#121522;border-radius:8px;display:block}
 .batch-track{position:relative;height:48px;margin:8px 0;border:1px solid var(--line);border-radius:8px;background:#eef0fa;touch-action:none;user-select:none;cursor:crosshair}
 .batch-range-layer,.batch-playhead{position:absolute;inset:0;pointer-events:none}
@@ -3621,7 +3625,7 @@ function drawAdd(variant) {
       ${c || !tplAll().length ? "" : tplChip("o_tpl", S.tpl.default)}
       <span class="grow"></span>
       ${c ? "" : `<button type="button" class="chip chip-ic" data-act="toggleopts" aria-expanded="false" title="Options" aria-label="Options">${ic("sliders")}</button>`}
-      <button class="btn primary" id="goBtn">${ic("scissors")}Make clips</button>
+      <button class="btn primary" id="goBtn">${ic("film")}Preview video</button>
     </div>
     <p class="hq-note" id="hqnote" hidden>${ic("bolt")}This style zooms in, so its clips are fetched in high quality. They take a little longer.</p>
     ${c ? "" : `<div class="composer-opts" inert><div class="og">
@@ -3835,12 +3839,13 @@ function drawAtt() {
     return rowHtml(A, {id: l.id, kind: "link", thumb: i.thumb ? `<img src="${i.thumb}" alt="">` : "", len: i.duration && !i.is_live ? fmtLen(i.duration) : "",
       title: i.title, sub: esc(i.uploader || "Video link") + (l.range ? ` · ${fmtLen(l.range.range_start)}–${fmtLen(l.range.range_end)}` : ""),
       side: l.sending ? `<span class="ok up">Sending</span>` : i.is_live ? `<span class="ok live"><i></i>Live now</span>` :
-        `<span class="row"><button type="button" class="btn sm ghost" data-act="linkframes" data-id="${esc(l.id)}" ${A.busy ? "disabled" : ""}>Select ranges</button><button type="button" class="btn sm ghost" data-act="ai-link-range" data-id="${esc(l.id)}" ${A.busy ? "disabled" : ""}>Limit AI search</button></span>`});
+        `<button type="button" class="btn sm ghost" data-act="preview-attachment" data-id="${esc(l.id)}" ${A.busy ? "disabled" : ""}>Preview</button>`});
   }).join("");
   h += A.files.map(f => rowHtml(A, {id: f.id, kind: "file", thumb: `<video src="${f.src}#t=1" muted preload="metadata" playsinline></video>`,
     len: f.dur ? fmtLen(f.dur) : "", title: f.file.name,
     sub: f.state === "error" ? `<em>${esc(f.err)}</em>` : fmtSize(f.file.size) + " · uploaded file",
-    side: f.state === "up" ? `<span class="ok up">${f.pct < 100 ? f.pct + "%" : "Starting"}</span>` : f.state === "error" ? "" : `<span class="ok">${ic("check")}Ready</span>`,
+    side: f.state === "up" ? `<span class="ok up">${f.pct < 100 ? f.pct + "%" : "Starting"}</span>` : f.state === "error" || f.retry ? "" :
+      `<button type="button" class="btn sm ghost" data-act="preview-attachment" data-id="${esc(f.id)}" ${A.busy ? "disabled" : ""}>Preview</button>`,
     bar: f.state === "up" ? f.pct : null})).join("");
   const n = batchUsed(A);
   if (n && !A.busy && n < batchMax())
@@ -3860,7 +3865,7 @@ function drawAtt() {
   if (b) { b.disabled = A.busy;
     const k = A.files.length + A.links.filter(l => l.state === "ok").length;
     const upl = A.files.find(f => f.state === "up");
-    b.innerHTML = A.busy ? (upl ? `<i class="cw-spin"></i>Uploading ${Math.round(upl.pct || 0)}%` : `<i class="cw-spin"></i>Starting…`) : A.queued ? `${ic("clock")}Finding video…` : `${ic("scissors")}Make clips${k > 1 ? ` (${k})` : ""}`; }
+    b.innerHTML = A.busy ? (upl ? `<i class="cw-spin"></i>Uploading ${Math.round(upl.pct || 0)}%` : `<i class="cw-spin"></i>Starting…`) : A.queued ? `${ic("clock")}Finding video…` : k === 0 || composerPreviewSource(A) ? `${ic("film")}Preview video` : `${ic("scissors")}Make clips${k > 1 ? ` (${k})` : ""}`; }
 }
 
 async function lookUp(u) {
@@ -4019,6 +4024,8 @@ async function makeClipsRun() {
     $("#url")?.focus();
     return;
   }
+  const source = composerPreviewSource(A);
+  if (source) return openComposerPreview(A, source);
   const langs = A.files.filter(f => f.retry && f.retry.options.asr_provider !== "faster-whisper")
     .map(f => f.retry.options.lang || "en");
   if (A.links.length || A.files.some(f => !f.retry)) langs.push($("#o_lang")?.value || "en");
@@ -4275,7 +4282,7 @@ function jobHtml(j) {
       <div class="row" style="flex-wrap:nowrap;gap:4px">${busy ? "" : `
         ${j.kept?.here && (j.kept.whole || j.kept.parts) && j.duration >= 3 ? `<button class="btn sm" data-act="sourcecut" data-j="${esc(j.id)}">Make clip</button>` : ""}
         ${j.kept?.whole && j.kind !== "live" && j.status === "done" && j.clips.some(c => c.status === "done") ? `<button class="btn sm ghost" data-act="sourceslim" data-j="${esc(j.id)}">Free space</button>` : ""}
-        ${(j.kept?.whole || (linkedBatch && j.status === "done")) && j.duration >= 3 ? `<button class="btn sm ghost" data-act="batch-open" data-j="${esc(j.id)}">Batch Studio</button>` : ""}
+        ${(j.kept?.whole || (linkedBatch && j.status === "done")) && j.duration >= 3 ? `<button class="btn sm ghost" data-act="batch-open" data-j="${esc(j.id)}">Preview video</button>` : ""}
         ${j.source.type === "url" && (j.source.manual_range || (linkedBatch && j.error)) ? `<button class="btn sm ghost" data-act="batch-open-link" data-j="${esc(j.id)}">Select ranges</button>` : ""}
         ${refused ? `<button class="btn sm ghost" data-act="batch-local-fallback" data-j="${esc(j.id)}">Use local copy</button>` : ""}
         ${activeBatch ? `<button class="btn sm ghost" data-act="batch-stop" data-j="${esc(j.id)}" data-id="${esc(activeBatch.batch_id)}">Stop batch</button>` : ""}
@@ -6501,6 +6508,11 @@ document.addEventListener("click", async e => {
     }
     if (a === "tab") return setTab(d.t);
     if (a === "pickfile") return $("#file").click();
+    if (a === "preview-attachment") {
+      const A = att(), source = [...A.files, ...A.links].find(item => item.id === d.id);
+      if (source && !A.busy) return await openComposerPreview(A, source);
+      return;
+    }
     if (a === "batch-import") return pickBatchSource(b);
     if (a === "batch-open") { const job = jobOf(d.j); if (job) return openBatchEditor(job); }
     if (a === "batch-open-link") return openBatchFromLink(jobOf(d.j)?.source.url, b);
@@ -7068,7 +7080,7 @@ document.addEventListener("click", async e => {
 </script>
 <script src="/assets/clip-studio.js?v=3"></script>
 <script src="/assets/local-video-controls.js?v=4"></script>
-<script src="/assets/batch.js?v=3"></script>
+<script src="/assets/batch.js?v=4"></script>
 <script src="/assets/tiktok-post.js?v=2"></script>
 <script>
 $("#collapseBtn").innerHTML = ic("sidebar"); $("#menuBtn").innerHTML = ic("menu");

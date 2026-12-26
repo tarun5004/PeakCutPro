@@ -1004,6 +1004,60 @@ def _need_ai():
         raise HTTPException(409, str(e))
 
 
+@app.post("/api/jobs/{jid}/find-highlights")
+def find_highlights(jid: str, body: dict = Body(...)):
+    """Start AI clipping from an owner-scoped source preview without uploading it again."""
+    _need_verified()
+    _quota()
+    _throttle("newjob:" + ctx.uid(), 30, 600)
+    with source_edit._errors(), _create_lock, jobs._lock:
+        original = source_edit._owned(jid)
+        if original["status"] != "done" or original.get("video_deleted"):
+            raise source_edit.Busy("Wait for the source preview to be ready.")
+        request_id = body.get("id")
+        if not isinstance(request_id, str) or not re.fullmatch(r"[a-f0-9]{32}", request_id):
+            raise ValueError("Invalid preview request ID.")
+        if original["source"]["type"] == "url" and body.get("authorized") is not True:
+            raise ValueError("Confirm you have permission to edit this linked video.")
+        a, b = source_edit._interval(original, body.get("start"), body.get("end"),
+                                     minimum=3, maximum=config.MAX_VIDEO_HOURS * 3600)
+        options = body.get("options", {})
+        if not isinstance(options, dict):
+            raise ValueError("Invalid clip options.")
+        campaign = options.get("campaign")
+        options = jobs.clean_options({**options, "range_start": a, "range_end": b})
+        if isinstance(campaign, str):
+            options["campaign"] = campaign
+        existing = next((j for j in jobs.list_jobs() if j.get("preview_request", [])[:2] == [jid, request_id]), None)
+        if existing:
+            if existing["preview_request"][2] != options:
+                raise source_edit.Busy("This request was already used for another AI selection.")
+            return jobs.public(existing)
+        local = source_edit.whole_source(original)
+        if local is None and not original["source"].get("batch_source"):
+            raise FileNotFoundError()
+        if local is None and original["source"]["type"] != "url":
+            raise FileNotFoundError()
+        _need_ai()
+        _job_slots()
+        source = {"type": "file" if local else "url", "name": original["title"]}
+        source.update({"path": ""} if local else {"url": original["source"]["url"]})
+        job = jobs.create(source, options, enqueue=False, creator=original["creator"])
+        if local:
+            try:
+                path = jobs.job_dir(job["id"]) / ("source" + local.suffix.lower())
+                os.link(local, path)
+            except OSError:
+                message = "Couldn't reuse the preview file. PeakCutPro's files need to be on a drive that supports hard links."
+                jobs._set(job, status="error", stage="Source unavailable", error=message)
+                raise source_edit.Busy(message) from None
+            source["path"] = str(path)
+        job.update(preview_request=[jid, request_id, options], duration=original["duration"], title=original["title"],
+                   uploader=original["uploader"])
+        jobs.enqueue(job)
+        return jobs.public(job)
+
+
 @app.post("/api/jobs")
 def create_from_link(body: dict = Body(...)):
     _need_verified()

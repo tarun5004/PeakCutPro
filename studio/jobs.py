@@ -179,7 +179,8 @@ def job_dir(jid) -> Path:
     return Path(_jobs[jid]["dir"])
 
 
-HIDDEN = ("dir", "user", "source_path", "recover", "live_state", "source_storyboard_error_at", "source_storyboard_pending")
+HIDDEN = ("dir", "user", "source_path", "recover", "live_state", "source_storyboard_error_at", "source_storyboard_pending",
+          "preview_request")
 
 
 def public(job) -> dict:

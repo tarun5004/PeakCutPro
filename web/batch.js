@@ -31,13 +31,13 @@ function loadBatchYouTubeAPI() {
   return batchYouTubeAPI;
 }
 
-async function showPreparedBatch(job, draft = []) {
+async function showPreparedBatch(job, draft = [], settings = {}) {
   if (S.view !== "library") go("library");
   if (!jobOf(job.id)) S.jobs.unshift(job);
   render();
   for (let i = 0; i < 35; i++) {
     if (job.status === "done") {
-      if (S.view === "library" && !$("#formdlg").open) openBatchEditor(job, draft);
+      if (S.view === "library" && !$("#formdlg").open) openBatchEditor(job, draft, settings);
       return tick();
     }
     if (job.status === "error") { await tick(); throw new Error(job.error || "Could not open this video."); }
@@ -45,6 +45,31 @@ async function showPreparedBatch(job, draft = []) {
     job = await api(`/api/jobs/${encodeURIComponent(job.id)}`);
   }
   toast("Source is being prepared. Open Batch Studio from its video card when ready.", "ok");
+}
+
+function composerPreviewSource(A) {
+  const ready = [...A.files, ...A.links.filter(link => link.state === "ok")];
+  return ready.length === 1 && !ready[0].retry && !ready[0].info?.is_live ? ready[0] : null;
+}
+
+async function openComposerPreview(A, source) {
+  const options = jobOptions(), creator = targetCreator();
+  A.busy = true;
+  if (source.file) source.state = "up";
+  drawAtt();
+  try {
+    let job = source.previewId && await api(`/api/jobs/${encodeURIComponent(source.previewId)}`).catch(() => null);
+    if (!job || job.status === "error" || job.video_deleted) {
+      job = source.file ? await sendBig(source, creator, options, "batch-source")
+        : await send("/api/jobs", {url: source.url, creator, purpose: "batch-source"});
+      source.previewId = job.id;
+    }
+    await showPreparedBatch(job, [], {mode: "ai", options});
+  } finally {
+    A.busy = false;
+    if (source.file) source.state = "ready";
+    drawAtt();
+  }
 }
 
 async function openBatchFromLink(url, button) {
@@ -82,7 +107,7 @@ function pickBatchSource(button, draft = []) {
   input.click();
 }
 
-function openBatchEditor(job, draft = []) {
+function openBatchEditor(job, draft = [], settings = {}) {
   const dlg = $("#formdlg"), duration = Number(job.duration);
   if (dlg.open || !Number.isFinite(duration) || duration < 3) return;
   const url = `/api/jobs/${encodeURIComponent(job.id)}`;
@@ -92,15 +117,20 @@ function openBatchEditor(job, draft = []) {
     new URLSearchParams({playsinline: "1", enablejsapi: "1", origin: location.origin,
       start: Math.floor(at), autoplay: autoplay ? "1" : "0"});
   const langs = Object.entries(speechLangs());
+  const options = settings.options || {};
   dlg.innerHTML = `<form class="dlg batch-editor">
-    <h2>Batch Studio</h2>
+    <h2>Video preview</h2>
     <p class="help">${esc(job.title || job.source.name)} · ${fmtLen(duration)}</p>
     ${linked ? `${vid ? `<iframe class="batch-preview" title="YouTube video preview" src="${embed(0)}" referrerpolicy="strict-origin-when-cross-origin" allow="autoplay" allowfullscreen></iframe>`
-      : ""}<a class="lnk" href="${esc(job.source.url)}" target="_blank" rel="noopener">Open original video</a>
+      : `<p class="help">For this link, play the original in a new tab or upload a copy to preview it here.</p>`}<a class="lnk" href="${esc(job.source.url)}" target="_blank" rel="noopener">Open original video</a>
       <img class="source-frame" data-remote-frame alt="Nearest timeline preview" hidden>`
       : `<video class="batch-preview" src="${url}/batch-source" preload="metadata" controls playsinline></video>`}
     <div class="source-frame" data-poster role="img" aria-label="Approximate source frame" hidden></div>
     <p class="help" data-video-status hidden>Browser preview is unavailable for this format. Use the timeline times below.</p>
+    <div class="seg batch-modes" role="group" aria-label="How to make clips">
+      <button type="button" data-mode="ai">Find highlights</button>
+      <button type="button" data-mode="manual">Select my cuts</button>
+    </div>
     <div class="row batch-nav">
       ${linked && vid ? `<button class="btn sm" type="button" data-preview-time>Play from cursor</button>` : ""}
       <button class="btn sm" type="button" data-mark="in">Set start at cursor</button>
@@ -113,12 +143,18 @@ function openBatchEditor(job, draft = []) {
     </div>
     <div class="row batch-timestamps" aria-hidden="true"><small data-left></small><small data-quarter></small><small data-mid></small><small data-three-quarter></small><small data-right></small></div>
     <div class="row"><small data-time></small><small data-player-time></small></div>
-    <p class="help">Drag to add ranges. Drag the ends to adjust them.</p>
+    <p class="help" data-range-help></p>
     <div class="batch-list"></div>
-    <div class="fields">
+    <div class="fields" data-manual-fields>
       <label class="f">Format<select name="aspect"><option value="16:9">YouTube video · 16:9</option><option value="9:16">Vertical · 9:16</option></select></label>
       <label class="f">Speech language<select name="lang">${langs.map(([id, v]) => `<option value="${esc(id)}">${esc(v.label || id)}${v.state === "ready" ? "" : " · setup required"}</option>`).join("")}</select></label>
       <label class="ck"><input name="captions" type="checkbox" ${job.batch_audio === false ? "disabled" : "checked"}> Auto-captions</label>
+    </div>
+    <div class="fields" data-ai-fields hidden>
+      <label class="f">What should AI look for?<input name="focus" maxlength="120" value="${esc(options.focus || "")}"></label>
+      <label class="f">Maximum clips<input name="count" type="number" min="1" max="20" value="${Number(options.max_clips || 6)}" required></label>
+      <label class="f">Shortest clip (seconds)<input name="minLen" type="number" min="5" max="120" value="${Number(options.min_len || 15)}" required></label>
+      <label class="f">Longest clip (seconds)<input name="maxLen" type="number" min="10" max="180" value="${Number(options.max_len || 60)}" required></label>
     </div>
     ${linked ? `<label class="ck"><input name="authorized" type="checkbox" required> I have permission to edit this video.</label>` : ""}
     <p class="help" data-batch-status role="status"></p>
@@ -129,14 +165,19 @@ function openBatchEditor(job, draft = []) {
   const markIn = $('[data-mark="in"]', form), markOut = $('[data-mark="out"]', form);
   const status = $("[data-batch-status]", form), submit = $("button[type=submit]", form);
   const scroller = form.elements.window;
-  const valid = r => r.start >= 0 && r.end <= duration + .01 && r.end - r.start >= 3 - .0001 && r.end - r.start <= 1200 + .0001;
-  const ranges = draft.filter(valid).slice(0, 8).map(r => ({start:r.start, end:r.end}));
+  const valid = (r, limit = 1200) => r.start >= 0 && r.end <= duration + .01 && r.end - r.start >= 3 - .0001 && r.end - r.start <= limit + .0001;
+  const manualRanges = draft.filter(r => valid(r)).slice(0, 8).map(r => ({start:r.start, end:r.end}));
+  const aiRanges = [];
+  const prior = {start: Number(options.range_start || 0), end: Number(options.range_end || duration)};
+  if (valid(prior, duration) && (prior.start > 0 || prior.end < duration)) aiRanges.push(prior);
+  let mode = settings.mode === "ai" ? "ai" : "manual", ranges = mode === "ai" ? aiRanges : manualRanges;
   let windowStart = 0, windowLength = duration, playhead = 0, mark = null, drag = null, seekTimer, sending = false, sheet;
   let player, playerReady = false, playerTimer, closed = false;
   let remoteFrames = [];
   let requestId = crypto.randomUUID().replaceAll("-", "");
   let previousRequest;
   const xAt = time => (time - windowStart) / windowLength * 100;
+  const rangeLimit = () => mode === "ai" ? duration : 1200;
   const bounded = (time, min, max) => Math.max(min, Math.min(max, time));
   const active = () => !closed && dlg.open && form.isConnected;
   const playerTime = () => {
@@ -184,12 +225,19 @@ function openBatchEditor(job, draft = []) {
     }, 150);
   };
   function paint() {
+    const ai = mode === "ai";
+    for (const button of form.querySelectorAll("[data-mode]")) button.setAttribute("aria-pressed", String(button.dataset.mode === mode));
+    $("[data-ai-fields]", form).hidden = !ai;
+    $("[data-manual-fields]", form).hidden = ai;
+    for (const name of ["count", "minLen", "maxLen"]) form.elements[name].disabled = !ai;
+    $("[data-range-help]", form).textContent = ai ? "Drag to choose where AI looks. With no selection, AI searches the full video."
+      : "Drag to add multiple clips. Drag the ends to adjust them.";
     $("[data-left]", form).textContent = fmtLen(windowStart);
     for (const [name, fraction] of [["quarter", .25], ["mid", .5], ["three-quarter", .75]]) {
       $("[data-" + name + "]", form).textContent = fmtLen(windowStart + windowLength * fraction);
     }
     $("[data-right]", form).textContent = fmtLen(windowStart + windowLength);
-    const shown = drag?.index == null && drag ? [...ranges, drag.range] : ranges;
+    const shown = drag?.index == null && drag ? (ai ? [drag.range] : [...ranges, drag.range]) : ranges;
     rangeLayer.innerHTML = shown.map((range, i) => {
       const left = xAt(range.start), right = xAt(range.end);
       if (right < 0 || left > 100) return "";
@@ -197,12 +245,14 @@ function openBatchEditor(job, draft = []) {
         ? `<button type="button" class="batch-edge" aria-label="Adjust clip ${i + 1} ${edge}" data-edge="${edge}" data-index="${i}"></button>` : "";
       return `<div class="batch-range" style="left:${Math.max(0,left)}%;width:${Math.min(100,right)-Math.max(0,left)}%">${handle("start", left >= 0)}${handle("end", right <= 100)}</div>`;
     }).join("");
-    $(".batch-list", form).innerHTML = ranges.map((r, i) => `<div class="row"><span>Clip ${i + 1} · ${batchTime(r.start)}–${batchTime(r.end)} (${fmtLen(r.end - r.start)})</span><button class="btn sm ghost" type="button" data-drop="${i}">Remove</button></div>`).join("");
+    $(".batch-list", form).innerHTML = ranges.map((r, i) => `<div class="row"><span>${ai ? "AI search range" : `Clip ${i + 1}`} · ${batchTime(r.start)}–${batchTime(r.end)} (${fmtLen(r.end - r.start)})</span><button class="btn sm ghost" type="button" data-drop="${i}">Remove</button></div>`).join("");
     paintPlayback();
-    submit.disabled = sending || !ranges.length;
+    submit.textContent = ai ? "Find highlights" : "Generate batch";
+    submit.disabled = sending || (!ai && !ranges.length);
   }
   function add(range) {
-    if (!valid(range)) { status.textContent = "Each range must be 3 seconds to 20 minutes."; return; }
+    if (!valid(range, rangeLimit())) { status.textContent = mode === "ai" ? "Select at least 3 seconds." : "Each range must be 3 seconds to 20 minutes."; return; }
+    if (mode === "ai") ranges.length = 0;
     if (ranges.length >= 8) { status.textContent = "Choose up to eight clips per batch."; return; }
     ranges.push(range);
     status.textContent = "";
@@ -224,8 +274,8 @@ function openBatchEditor(job, draft = []) {
     if (!drag || event.pointerId !== drag.pointer) return;
     if (drag.edge) {
       const range = ranges[drag.index], other = drag.edge === "start" ? range.end : range.start;
-      range[drag.edge] = drag.edge === "start" ? bounded(at, Math.max(0, other - 1200), other - 3)
-        : bounded(at, other + 3, Math.min(duration, other + 1200));
+      range[drag.edge] = drag.edge === "start" ? bounded(at, Math.max(0, other - rangeLimit()), other - 3)
+        : bounded(at, other + 3, Math.min(duration, other + rangeLimit()));
       range[drag.edge] = Math.round(range[drag.edge] * 100) / 100;
     } else {
       drag.range = {start: Math.min(at, drag.anchor), end: Math.max(at, drag.anchor)};
@@ -277,6 +327,13 @@ function openBatchEditor(job, draft = []) {
   form.onclick = event => {
     const button = event.target.closest("button");
     if (!button || sending) return;
+    if (button.dataset.mode && button.dataset.mode !== mode) {
+      mode = button.dataset.mode;
+      ranges = mode === "ai" ? aiRanges : manualRanges;
+      mark = null;
+      status.textContent = "";
+      paint();
+    }
     if (button.hasAttribute("data-close")) dlg.close();
     if (button.hasAttribute("data-preview-time") && frame) {
       if (playerReady) { player.seekTo(playhead, true); player.playVideo(); }
@@ -296,19 +353,27 @@ function openBatchEditor(job, draft = []) {
   };
   form.onsubmit = async event => {
     event.preventDefault();
-    if (sending || !ranges.length) return;
-    const payload = {ranges, aspect: form.elements.aspect.value, captions: form.elements.captions.checked, lang: form.elements.lang.value,
-      ...(linked ? {authorized: form.elements.authorized.checked} : {})};
-    const signature = JSON.stringify(payload);
+    const ai = mode === "ai";
+    if (sending || (!ai && !ranges.length)) return;
+    const authorized = linked ? {authorized: form.elements.authorized.checked} : {};
+    const payload = ai ? {...(ranges[0] || {start: 0, end: duration}), ...authorized,
+      options: {...options, focus: form.elements.focus.value, max_clips: Number(form.elements.count.value),
+        min_len: Number(form.elements.minLen.value), max_len: Number(form.elements.maxLen.value)}}
+      : {ranges, aspect: form.elements.aspect.value, captions: form.elements.captions.checked, lang: form.elements.lang.value, ...authorized};
+    if (ai && payload.options.min_len >= payload.options.max_len) {
+      status.textContent = "The longest clip must be longer than the shortest clip.";
+      return;
+    }
+    const signature = JSON.stringify([mode, payload]);
     if (previousRequest && previousRequest !== signature) requestId = crypto.randomUUID().replaceAll("-", "");
     previousRequest = signature;
     sending = true;
     paint();
-    status.textContent = "Queuing the batch…";
+    status.textContent = ai ? "Queuing AI clipping…" : "Queuing the batch…";
     try {
-      await send(url + "/batch", {id: requestId, ...payload});
+      await send(url + (ai ? "/find-highlights" : "/batch"), {id: requestId, ...payload});
       dlg.close();
-      toast("Batch queued. Each clip will show progress on this video.", "ok");
+      toast(ai ? "AI clipping queued. Watch for clips in All videos." : "Batch queued. Each clip will show progress on this video.", "ok");
       await tick();
     } catch (error) {
       status.textContent = error.message;
